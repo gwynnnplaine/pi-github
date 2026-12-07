@@ -6,7 +6,7 @@
 - PR actions default to the current branch's open PR when `id` is left out.
 - `pr_overview` shows mergeability, commits behind the base, auto-merge, unresolved review threads and the full head SHA.
 - `list_review_comments` lists review threads with their ids and resolved/outdated marks; `threadState` filters them.
-- New `get_check_log`: the end of each failing GitHub Actions check's log.
+- New `get_check_log`: each failing GitHub Actions check's log, ending at its last `##[error]` line, with colour codes and post-job cleanup left out.
 - `list_prs` takes `involvement` (`reviewing`, `authored`).
 - Both tools tell the agent to use them instead of running `gh` directly.
 

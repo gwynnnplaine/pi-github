@@ -252,7 +252,10 @@ const runWithLogs = (params: GithubParams, logs: Readonly<Record<number, string 
       if (found === null) return json.run(operation, args, effect)
       const log = logs[Number(found[1])]
       if (log === undefined) return Effect.fail(new GhFailed({ operation, code: 1, stderr: "gh: Not Found (HTTP 404)", isKilled: false }))
-      return log instanceof GhFailed ? Effect.fail(log) : Effect.succeed(log)
+      if (log instanceof GhFailed) return Effect.fail(log)
+      return log.includes("\u001b") && !args.includes("--allow-escape-sequences")
+        ? Effect.fail(new GhFailed({ operation, code: 1, stderr: "the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway", isKilled: false }))
+        : Effect.succeed(log)
     }
   })
   const downloads = Downloads.of({ fetch: (url) => Effect.fail(new DownloadFailed({ url, reason: "offline" })), save: () => Effect.void, token: Effect.succeed(undefined) })
@@ -265,6 +268,14 @@ const runWithLogs = (params: GithubParams, logs: Readonly<Record<number, string 
 }
 
 describe("get_check_log", () => {
+  it.effect("reads a log with terminal colours and prints it without escape codes", () =>
+    Effect.gen(function*() {
+      const out = textOf(yield* runWithLogs({ action: "get_check_log", id: 2, check: "build" }, { 11: stamped(["\u001b[36;1mpnpm test\u001b[0m", "\u001b[31mError:\u001b[0m boom"]) }))
+      assert.include(out, "pnpm test\nError: boom")
+      assert.notInclude(out, "\u001b")
+      assert.notInclude(out, "Log unavailable")
+    }))
+
   it.effect("tails the failing GitHub Actions checks, strips timestamps, and prints the URL for other apps", () =>
     Effect.gen(function*() {
       const lines = Array.from({ length: 300 }, (_, i) => `line ${i}`)
@@ -321,6 +332,22 @@ describe("get_check_log", () => {
 
   it.prop("tailOf keeps the last count lines, without timestamps", [Words, Small], ([lines, count]) => {
     assert.strictEqual(tailOf(stamped(lines), count), lines.slice(-count).join("\n"))
+  })
+
+  it.effect("ends the tail at the last ##[error] line, leaving out the post-job cleanup after it", () =>
+    Effect.sync(() => {
+      const log = stamped(["setup", "step one", "##[error]budget grew", "##[error]Process completed with exit code 1.", "Post job cleanup.", "git config --unset x", "Cleaning up orphan processes"])
+      assert.strictEqual(
+        tailOf(log, 3),
+        "step one\n##[error]budget grew\n##[error]Process completed with exit code 1.\n[3 lines after the last ##[error], the post-job cleanup, left out]"
+      )
+    }))
+
+  it.prop("tailOf leaves no escape or control character but tab and newline, whatever the log holds", [Schema.String, Small], ([log, count]) => {
+    const out = tailOf(log, count)
+    const bad = Array.from({ length: out.length }, (_, i) => out.charCodeAt(i))
+      .filter((code) => (code < 0x20 && code !== 0x09 && code !== 0x0a) || code === 0x7f)
+    assert.deepStrictEqual(bad, [])
   })
 
   it.prop("clipTail fits its budget and keeps the end of the text", [Schema.String, Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 500 }))], ([text, max]) => {

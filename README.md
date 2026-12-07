@@ -74,7 +74,7 @@ Two tools: `github` reads, `github_write` changes things. Each takes an `action`
 | `get_pr_commit` | One commit's message and diffs by `commitSha` (or prefix) | PR |
 | `list_review_comments` | Review threads with their ids, resolved and outdated marks. Filters: `threadState`, `author`, `path`, `since`, `until` | PR |
 | `list_pr_checks` | Check runs, failures first | PR |
-| `get_check_log` | The end of each failing check's log (GitHub Actions). `check`, `tailLines` | PR |
+| `get_check_log` | Each failing check's log (GitHub Actions), up to its last error line, without colour codes or post-job cleanup. `check`, `tailLines` | PR |
 | `read_file` | Numbered lines. `startLine`, `endLine`, `ref` | repo |
 | `list_directory` | Directory entries. `path`, `ref` | repo |
 | `glob_files` | Paths matching `filePattern` (`src/**/*.ts`, `**/*.{md,mdx}`). `ref` | repo |

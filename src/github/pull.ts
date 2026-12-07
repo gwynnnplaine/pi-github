@@ -251,9 +251,13 @@ export const fetchReviewComments = (operation: string, repo: Repo, number: numbe
     )
   )
 
-/** The plain text of a GitHub Actions job's log; `gh api` follows GitHub's redirect to it. */
+/**
+ * The text of a GitHub Actions job's log; `gh api` follows GitHub's redirect
+ * to it. Logs carry terminal colour codes, which gh refuses to print without
+ * `--allow-escape-sequences`; callers strip them before showing the text.
+ */
 export const fetchJobLog = (operation: string, repo: Repo, jobId: number) =>
-  Effect.flatMap(Gh, (gh) => gh.run(operation, ["api", `${base(repo)}/actions/jobs/${jobId}/logs`]))
+  Effect.flatMap(Gh, (gh) => gh.run(operation, ["api", "--allow-escape-sequences", `${base(repo)}/actions/jobs/${jobId}/logs`]))
 
 const MergeStateJson = Schema.Struct({
   data: Schema.Struct({

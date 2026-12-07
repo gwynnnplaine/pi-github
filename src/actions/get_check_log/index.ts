@@ -27,11 +27,29 @@ interface CheckLogRequest {
 
 const TIMESTAMP = /^(?:\uFEFF)?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ?/
 
-/** The last `count` lines of a GitHub Actions log, each without the ISO timestamp GitHub prefixes. */
+const ESC = String.fromCodePoint(0x1b)
+const BEL = String.fromCodePoint(0x07)
+
+/** CSI sequences (colours, cursor moves), OSC sequences (titles, links), then any other control character but tab and newline, carriage returns included. */
+const ESCAPES = new RegExp(`${ESC}\\[[0-?]*[ -/]*[@-~]|${ESC}\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)|[${ESC}${BEL}\\x00-\\x08\\x0b-\\x1f\\x7f]`, "g")
+
+/** GitHub Actions marks the failing step's error lines with this; what follows the last one is post-job cleanup. */
+const ERROR_MARK = "##[error]"
+
+/**
+ * The last `count` lines of a GitHub Actions log up to its last `##[error]`
+ * line (all of it when there is none), each without terminal escape codes or
+ * the ISO timestamp GitHub prefixes, plus a note counting the lines left out after.
+ */
 export const tailOf = (log: string, count: number): string => {
-  const lines = log.split(/\r?\n/)
-  if (lines.at(-1) === "") lines.pop()
-  return lines.slice(-count).map((line) => line.replace(TIMESTAMP, "")).join("\n")
+  const raw = log.replace(ESCAPES, "").split(/\r?\n/)
+  if (raw.at(-1) === "") raw.pop()
+  const lines = raw.map((line) => line.replace(TIMESTAMP, ""))
+  const lastError = lines.findLastIndex((line) => line.startsWith(ERROR_MARK))
+  const end = lastError === -1 ? lines.length : lastError + 1
+  const after = lines.length - end
+  const tail = lines.slice(0, end).slice(-count)
+  return [...tail, ...(after === 0 ? [] : [`[${after} line${after === 1 ? "" : "s"} after the last ${ERROR_MARK}, the post-job cleanup, left out]`])].join("\n")
 }
 
 /** The end of `text` within `maxBytes`, starting at a line start when it had to cut. */
