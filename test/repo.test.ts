@@ -33,7 +33,7 @@ describe("parseRemote", () => {
 
 const reposWith = (origin: Effect.Effect<string, NoRepo>, calls: Array<string>) =>
   Effect.flatMap(Repos, (repos) => repos.resolve(undefined, "/work")).pipe(
-    Effect.provide(Repos.layer.pipe(Layer.provide(Layer.succeed(Git, Git.of({ originUrl: (cwd) => (calls.push(cwd), origin) })))))
+    Effect.provide(Repos.layer.pipe(Layer.provide(Layer.succeed(Git, Git.of({ originUrl: (cwd) => (calls.push(cwd), origin), currentBranch: () => Effect.succeed("main") })))))
   )
 
 describe("Repos", () => {

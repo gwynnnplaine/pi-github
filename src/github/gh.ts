@@ -16,8 +16,24 @@ const TIMEOUT_MS = 60_000
 /** Bounds one gh answer; GitHub's largest list (3,000 PR files with patches) fits well inside. */
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024
 
+/** Whether a gh call only reads, or changes GitHub: it decides what a failure can promise. */
+export type GhEffect = "read" | "write"
+
+/** GitHub answered 4xx: it refused the request, so a write did not happen. */
+const isRefused = (stderr: string): boolean => /HTTP 4\d\d|GraphQL: /.test(stderr)
+
 /** What gh's stderr says, read for the one thing the caller can do about it. */
-const adviceFor = (stderr: string): string => {
+const adviceFor = (stderr: string, effect: GhEffect, isKilled: boolean): string => {
+  if (effect === "write") {
+    if (isKilled || !isRefused(stderr)) {
+      return "The change may or may not have been made: read it back (github pr_overview or format) before retrying."
+    }
+    if (/rate limit/i.test(stderr)) return "GitHub refused it for the rate limit, so nothing changed; retry after it resets."
+    if (/HTTP 40[13]|Resource not accessible|must have (admin|push|write)/i.test(stderr)) {
+      return "GitHub refused it, so nothing changed: your gh token lacks permission here (`gh auth status` shows its scopes)."
+    }
+    return "GitHub refused it, so nothing changed: correct the request and retry."
+  }
   if (/gh auth login|not logged in|authentication|bad credentials/i.test(stderr)) return "Run `gh auth login`, then retry."
   if (/rate limit/i.test(stderr)) return "GitHub's rate limit is spent; retry after it resets (`gh api rate_limit` shows when)."
   if (/could not resolve to a|not found|HTTP 404/i.test(stderr)) return "Check owner, repo and the number or path, and that your gh account can see them."
@@ -30,10 +46,11 @@ export class GhFailed extends Data.TaggedError("GhFailed")<{
   readonly code: number
   readonly stderr: string
   readonly isKilled: boolean
+  readonly effect?: GhEffect
 }> {
   override get message() {
     const why = this.isKilled ? `stopped after ${TIMEOUT_MS / 1000} s or by an abort` : `gh exited ${this.code}`
-    return `github ${this.operation}: ${why}: ${this.stderr.trim().slice(0, 500) || "(no stderr)"}. ${adviceFor(this.stderr)}`
+    return `github ${this.operation}: ${why}: ${this.stderr.trim().slice(0, 500) || "(no stderr)"}. ${adviceFor(this.stderr, this.effect ?? "read", this.isKilled)}`
   }
 
   /** GitHub answered 404, or GraphQL could not resolve the object. */
@@ -54,20 +71,23 @@ export class UnexpectedResponse extends Data.TaggedError("UnexpectedResponse")<{
 
 /** The gh CLI. The seam tests replace. */
 export class Gh extends Context.Service<Gh, {
-  /** stdout of `gh <args>` run in `cwd`; fails on a nonzero exit, a timeout, or an abort. */
-  readonly run: (operation: string, args: ReadonlyArray<string>, cwd?: string) => Effect.Effect<string, GhFailed>
+  /** stdout of `gh <args>`; fails on a nonzero exit, a timeout, or an abort. `effect` defaults to read. */
+  readonly run: (operation: string, args: ReadonlyArray<string>, effect?: GhEffect) => Effect.Effect<string, GhFailed>
 }>()("github/Gh") {
   static readonly fromPi = (pi: ExtensionAPI) =>
     Gh.of({
-      run: Effect.fn("github.gh")(function*(operation, args, cwd) {
-        yield* Effect.annotateCurrentSpan({ "github.operation": operation, "gh.args": args.filter((a) => !a.startsWith("query=")).join(" ").slice(0, 300) })
+      run: Effect.fn("github.gh")(function*(operation, args, effect = "read") {
+        yield* Effect.annotateCurrentSpan({
+          "github.operation": operation,
+          "github.effect": effect,
+          "gh.args": args.filter((a) => !/^(query|body)=/.test(a)).join(" ").slice(0, 300)
+        })
         const result = yield* Effect.tryPromise({
-          try: (signal) =>
-            pi.exec("gh", [...args], { signal, timeout: TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES, ...(cwd === undefined ? {} : { cwd }) }),
-          catch: (cause) => new GhFailed({ operation, code: -1, stderr: String(cause), isKilled: false })
+          try: (signal) => pi.exec("gh", [...args], { signal, timeout: TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES }),
+          catch: (cause) => new GhFailed({ operation, code: -1, stderr: String(cause), isKilled: false, effect })
         })
         if (result.code !== 0 || result.killed) {
-          return yield* new GhFailed({ operation, code: result.code, stderr: result.stderr, isKilled: result.killed })
+          return yield* new GhFailed({ operation, code: result.code, stderr: result.stderr, isKilled: result.killed, effect })
         }
         return result.stdout
       })
@@ -110,18 +130,40 @@ export const restAllPages = <S extends Schema.Top & { readonly DecodingServices:
 
 const withPerPage = (path: string): string => `${path}${path.includes("?") ? "&" : "?"}per_page=100`
 
-/** A GraphQL query; string variables go raw (`-f`), numbers typed (`-F`). */
+/** One `gh api` field: strings go raw (`-f`, so `@` and digits stay text), numbers and booleans typed (`-F`). */
+export type Field = readonly [name: string, value: string | number | boolean]
+
+const fieldArgs = (fields: ReadonlyArray<Field>): ReadonlyArray<string> =>
+  fields.flatMap(([name, value]) => (typeof value === "string" ? ["-f", `${name}=${value}`] : ["-F", `${name}=${value}`]))
+
+/** A GraphQL query; `effect: "write"` for a mutation, so a failure says whether it happened. */
 export const graphql = <S extends Schema.Top & { readonly DecodingServices: never }>(
   operation: string,
   query: string,
-  variables: Readonly<Record<string, string | number | undefined>>,
-  schema: S
+  variables: Readonly<Record<string, string | number | boolean | undefined>>,
+  schema: S,
+  effect: GhEffect = "read"
 ) =>
   Effect.flatMap(Gh, (gh) => {
-    const args = ["api", "graphql", "-f", `query=${query}`]
-    for (const [name, value] of Object.entries(variables)) {
-      if (value === undefined) continue
-      args.push(typeof value === "number" ? "-F" : "-f", `${name}=${value}`)
-    }
-    return gh.run(operation, args).pipe(Effect.flatMap(decodeJson(operation, schema)))
+    const fields = Object.entries(variables).flatMap(([name, value]): ReadonlyArray<Field> => (value === undefined ? [] : [[name, value]]))
+    return gh.run(operation, ["api", "graphql", "-f", `query=${query}`, ...fieldArgs(fields)], effect).pipe(Effect.flatMap(decodeJson(operation, schema)))
   })
+
+/**
+ * A REST write: `gh api -X <method> <path>` with `fields`. Nested and array
+ * fields use gh's own syntax (`labels[]`, `comments[][path]`). `schema`
+ * decodes the answer; pass `undefined` for endpoints that answer 204.
+ */
+export const restSend = <S extends Schema.Top & { readonly DecodingServices: never }>(
+  operation: string,
+  method: "POST" | "PATCH" | "PUT" | "DELETE",
+  path: string,
+  fields: ReadonlyArray<Field>,
+  schema: S
+) =>
+  Effect.flatMap(Gh, (gh) =>
+    gh.run(operation, ["api", "-X", method, path, ...fieldArgs(fields)], "write").pipe(Effect.flatMap(decodeJson(operation, schema))))
+
+/** A REST write whose answer carries nothing the caller needs (204, or an object it ignores). */
+export const restSendIgnoring = (operation: string, method: "POST" | "PATCH" | "PUT" | "DELETE", path: string, fields: ReadonlyArray<Field>) =>
+  Effect.flatMap(Gh, (gh) => Effect.asVoid(gh.run(operation, ["api", "-X", method, path, ...fieldArgs(fields)], "write")))

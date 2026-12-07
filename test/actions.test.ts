@@ -1,19 +1,13 @@
 import { assert, describe, it } from "@effect/vitest"
-import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
-import * as Exit from "effect/Exit"
-import * as Layer from "effect/Layer"
-import { InvalidRequest, NotAPullRequest, NotFound, type Reply } from "../src/actions/action.ts"
+
+import { InvalidRequest, NotAPullRequest, NotFound } from "../src/actions/action.ts"
 import { searchOf } from "../src/actions/listing.ts"
 import { sliceLines } from "../src/actions/read_file/index.ts"
-import { ACTIONS } from "../src/actions/registry.ts"
-import { DownloadFailed, Downloads } from "../src/github/download.ts"
-import { Gh, GhFailed } from "../src/github/gh.ts"
-import { Reads } from "../src/github/reads.ts"
+import { DownloadFailed } from "../src/github/download.ts"
 import type { GithubParams } from "../src/spec.ts"
+import { BASE, REPO, failureOf, type GhCall, runRead, textOf } from "./harness.ts"
 
-const REPO = { owner: "o", name: "r" }
-const BASE = "/repos/o/r"
 
 const user = (login: string) => ({ login })
 
@@ -41,38 +35,7 @@ const ROUTES: Readonly<Record<string, unknown>> = {
   [`${BASE}/contents/README.md`]: { type: "file", name: "README.md", path: "README.md", size: 12, encoding: "base64", content: Buffer.from("one\ntwo\nthree\n").toString("base64") }
 }
 
-const fakeGh = (calls: Array<ReadonlyArray<string>>) =>
-  Gh.of({
-    run: (operation, args) => {
-      calls.push(args)
-      const path = args.at(-1)?.replace(/[?&]per_page=100$/, "") ?? ""
-      if (!(path in ROUTES)) return Effect.fail(new GhFailed({ operation, code: 1, stderr: "gh: Not Found (HTTP 404)", isKilled: false }))
-      const value = ROUTES[path]
-      return Effect.succeed(JSON.stringify(args.includes("--slurp") ? [value] : value))
-    }
-  })
-
-const noDownloads = Downloads.of({
-  fetch: (url) => Effect.fail(new DownloadFailed({ url, reason: "offline" })),
-  save: () => Effect.void,
-  token: Effect.succeed(undefined)
-})
-
-const run = (params: GithubParams, calls: Array<ReadonlyArray<string>> = []) => {
-  const gh = Layer.succeed(Gh, fakeGh(calls))
-  const layer = Layer.mergeAll(Reads.layer.pipe(Layer.provideMerge(gh)), Layer.succeed(Downloads, noDownloads))
-  return ACTIONS[params.action]({ action: params.action, params, repo: REPO }).pipe(Effect.provide(layer))
-}
-
-const textOf = (reply: Reply): string => reply.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
-
-const failureOf = <A, E>(exit: Exit.Exit<A, E>): E => {
-  assert.isTrue(Exit.isFailure(exit))
-  if (Exit.isSuccess(exit)) throw new Error("expected a failure")
-  const found = exit.cause.reasons.find(Cause.isFailReason)
-  if (found === undefined) throw new Error(`expected a typed failure: ${Cause.pretty(exit.cause)}`)
-  return found.error
-}
+const run = (params: GithubParams, calls: Array<GhCall> = []) => runRead(params, { routes: ROUTES, calls })
 
 describe("format", () => {
   it.effect("reads an issue thread in order, tagging images", () =>
@@ -102,7 +65,7 @@ describe("format", () => {
 describe("list_changes and get_change", () => {
   it.effect("pages 25 files as 20 + 5 and reads the list once", () =>
     Effect.gen(function*() {
-      const calls: Array<ReadonlyArray<string>> = []
+      const calls: Array<GhCall> = []
       const first = yield* run({ action: "list_changes", id: 2 }, calls)
       assert.include(textOf(first), "1–20 of 25")
       const cursor = first.details["cursor"]

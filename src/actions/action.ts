@@ -10,14 +10,16 @@ import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
 import type { Downloads, DownloadFailed } from "../github/download.ts"
 import type { Gh, GhFailed, UnexpectedResponse } from "../github/gh.ts"
+import * as Schema from "effect/Schema"
+import { restGet } from "../github/gh.ts"
 import { Reads } from "../github/reads.ts"
-import { type Repo, slug } from "../github/repo.ts"
+import { Git, type NoBranch, type NoRepo, type Repo, Repos, slug } from "../github/repo.ts"
 import type { Entity, NoSuchThread } from "../github/thread.ts"
 import { type Position, positionOf } from "../paging.ts"
-import { type ActionName, DEFAULT_PER_PAGE, type GithubParams } from "../spec.ts"
+import { type AnyActionName, DEFAULT_PER_PAGE, type GithubParams } from "../spec.ts"
 
 export class InvalidRequest extends Data.TaggedError("InvalidRequest")<{
-  readonly action: ActionName
+  readonly action: AnyActionName
   readonly reason: string
 }> {
   override get message() {
@@ -27,7 +29,7 @@ export class InvalidRequest extends Data.TaggedError("InvalidRequest")<{
 
 /** A thing the call names (an image, a change, a commit) is not there. */
 export class NotFound extends Data.TaggedError("NotFound")<{
-  readonly action: ActionName
+  readonly action: AnyActionName
   readonly what: string
   readonly hint: string
 }> {
@@ -38,7 +40,7 @@ export class NotFound extends Data.TaggedError("NotFound")<{
 
 /** A PR-only action got an issue or a discussion. */
 export class NotAPullRequest extends Data.TaggedError("NotAPullRequest")<{
-  readonly action: ActionName
+  readonly action: AnyActionName
   readonly repo: string
   readonly number: number
   readonly entity: Entity
@@ -56,27 +58,32 @@ export type ActionError =
   | GhFailed
   | UnexpectedResponse
   | DownloadFailed
+  | NoBranch
+  | NoRepo
 
-export type Services = Gh | Reads | Downloads
+export type Services = Gh | Reads | Downloads | Git | Repos
 
 export type Reply = AgentToolResult<Record<string, unknown>>
 
-export interface Call {
-  readonly action: ActionName
-  readonly params: GithubParams
+/** One call of either tool: `P` is its flat params (GithubParams or WriteParams). */
+export interface Call<P = GithubParams> {
+  readonly action: AnyActionName
+  readonly params: P
   readonly repo: Repo
+  /** Pi's working directory, where the current branch is read. */
+  readonly cwd: string
 }
 
-export interface Action<R> {
+export interface Action<R, P = GithubParams> {
   /** The action's own request from the flat params; the message says what to fix. */
-  readonly parse: (params: GithubParams) => Result.Result<R, string>
-  readonly run: (request: R, call: Call) => Effect.Effect<Reply, ActionError, Services>
+  readonly parse: (params: P) => Result.Result<R, string>
+  readonly run: (request: R, call: Call<P>) => Effect.Effect<Reply, ActionError, Services>
 }
 
 /** An action with its request type closed over: what the registry holds. */
-export type Runnable = (call: Call) => Effect.Effect<Reply, ActionError, Services>
+export type Runnable<P = GithubParams> = (call: Call<P>) => Effect.Effect<Reply, ActionError, Services>
 
-export const defineAction = <R>(action: Action<R>): Runnable => (call) =>
+export const defineAction = <R, P = GithubParams>(action: Action<R, P>): Runnable<P> => (call) =>
   Result.match(action.parse(call.params), {
     onFailure: (reason) => Effect.fail(new InvalidRequest({ action: call.action, reason })),
     onSuccess: (request) => action.run(request, call)
@@ -108,15 +115,46 @@ export const parseTarget = (params: GithubParams): Result.Result<Target, string>
     : Result.succeed({ id: params.id, entity: params.entity })
 
 /** The target's entity: as given, else asked of GitHub (cached). */
-export const entityOf = (call: Call, target: Target) =>
+export const entityOf = (call: Call<unknown>, target: Target) =>
   target.entity === undefined ? Effect.flatMap(Reads, (reads) => reads.entity(call.repo, target.id)) : Effect.succeed(target.entity)
 
 /** Fails unless the target is a pull request. */
-export const requirePull = (call: Call, target: Target) =>
+export const requirePull = (call: Call<unknown>, target: Target) =>
   Effect.flatMap(entityOf(call, target), (entity) =>
     entity === "pr"
       ? Effect.void
       : Effect.fail(new NotAPullRequest({ action: call.action, repo: slug(call.repo), number: target.id, entity })))
+
+const OpenPulls = Schema.Array(Schema.Struct({ number: Schema.Int }))
+
+/**
+ * The PR a PR action works on: `id` when given (checked to be a PR), else the
+ * open PR whose head is the current branch on origin's owner.
+ */
+export const pullNumberOf = Effect.fn("github.pull_number")(function*(call: Call<unknown>, id: number | undefined) {
+  if (id !== undefined) {
+    yield* requirePull(call, { id, entity: undefined })
+    return id
+  }
+  const branch = yield* Effect.flatMap(Git, (git) => git.currentBranch(call.cwd))
+  const origin = yield* Effect.flatMap(Repos, (repos) => repos.resolve(undefined, call.cwd))
+  const head = `${origin.owner}:${branch}`
+  const open = yield* restGet(call.action, `/repos/${call.repo.owner}/${call.repo.name}/pulls?state=open&head=${encodeURIComponent(head)}`, OpenPulls)
+  const [first] = open
+  if (first === undefined) {
+    return yield* new NotFound({
+      action: call.action,
+      what: `an open PR from ${head} in ${slug(call.repo)}`,
+      hint: "Pass id; in a fork whose PR targets the upstream, also pass the upstream's owner and repo. github_write create_pr opens one."
+    })
+  }
+  yield* Effect.annotateCurrentSpan({ "github.branch": branch, "github.pr": first.number })
+  return first.number
+})
+
+/** `id` as an optional PR number: PR actions fall back to the current branch's PR (see pullNumberOf). */
+export const parsePull = (params: { readonly id?: number | undefined }): Result.Result<{ readonly id: number | undefined }, string> =>
+  Result.succeed({ id: params.id })
 
 /** `yyyy-mm-dd` of an ISO time, or "unknown date". */
 export const day = (iso: string): string => (/^\d{4}-\d{2}-\d{2}/.test(iso) ? iso.slice(0, 10) : "unknown date")

@@ -134,6 +134,8 @@ export const fetchCommit = (operation: string, repo: Repo, sha: string) =>
 
 const CheckRunsJson = Schema.Struct({
   check_runs: Schema.Array(Schema.Struct({
+    id: Schema.Int,
+    app: Schema.optional(Schema.NullOr(Schema.Struct({ slug: Schema.String }))),
     name: Schema.String,
     status: Schema.String,
     conclusion: Schema.NullOr(Schema.String),
@@ -147,6 +149,10 @@ const CheckRunsJson = Schema.Struct({
 export type Outcome = "failed" | "running" | "passed" | "skipped"
 
 export interface Check {
+  /** The check run id; for a GitHub Actions check it is also the job id (logs, re-runs). */
+  readonly id: number
+  /** The app that ran it, such as `github-actions`; `undefined` when GitHub does not say. */
+  readonly app: string | undefined
   readonly name: string
   readonly outcome: Outcome
   /** GitHub's own words: the status, and the conclusion once completed. */
@@ -173,6 +179,8 @@ export const fetchChecks = (operation: string, repo: Repo, sha: string) =>
       pages
         .flatMap((page) => page.check_runs)
         .map((run): Check => ({
+          id: run.id,
+          app: run.app?.slug,
           name: run.name,
           outcome: outcomeOf(run.status, run.conclusion),
           detail: run.conclusion === null ? run.status : run.conclusion,

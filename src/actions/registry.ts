@@ -4,6 +4,7 @@ import type { Runnable } from "./action.ts"
 import download_image from "./download_image/index.ts"
 import format from "./format/index.ts"
 import get_change from "./get_change/index.ts"
+import get_check_log from "./get_check_log/index.ts"
 import get_pr_commit from "./get_pr_commit/index.ts"
 import glob_files from "./glob_files/index.ts"
 import list_changes from "./list_changes/index.ts"
@@ -34,6 +35,7 @@ export const ACTIONS: { readonly [A in ActionName]: Runnable } = {
   get_pr_commit,
   list_review_comments,
   list_pr_checks,
+  get_check_log,
   read_file,
   list_directory,
   glob_files,

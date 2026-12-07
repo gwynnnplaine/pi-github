@@ -36,10 +36,19 @@ export const parseRemote = (url: string): Repo | undefined => {
   return undefined
 }
 
-/** The one git question the tool asks. */
+/** A PR action got no id, and the working directory has no branch to find its PR by. */
+export class NoBranch extends Data.TaggedError("NoBranch")<{ readonly cwd: string; readonly reason: string }> {
+  override get message() {
+    return `github: no PR id given, and no current branch in ${this.cwd} to find one by: ${this.reason}. Pass id.`
+  }
+}
+
+/** The git questions the tool asks of the working directory. */
 export class Git extends Context.Service<Git, {
   /** `git remote get-url origin` in `cwd`; fails when there is no repository or no origin. */
   readonly originUrl: (cwd: string) => Effect.Effect<string, NoRepo>
+  /** The checked-out branch in `cwd`; fails on a detached HEAD or outside a repository. */
+  readonly currentBranch: (cwd: string) => Effect.Effect<string, NoBranch>
 }>()("github/Git") {
   static readonly fromPi = (pi: ExtensionAPI) =>
     Git.of({
@@ -52,6 +61,17 @@ export class Git extends Context.Service<Git, {
             result.code === 0
               ? Effect.succeed(result.stdout)
               : Effect.fail(new NoRepo({ cwd, reason: result.stderr.trim().slice(0, 200) || `git exited ${result.code}` })))
+        ),
+      currentBranch: (cwd) =>
+        Effect.tryPromise({
+          try: (signal) => pi.exec("git", ["branch", "--show-current"], { cwd, signal, timeout: 10_000 }),
+          catch: (cause) => new NoBranch({ cwd, reason: `git did not run: ${String(cause)}` })
+        }).pipe(
+          Effect.flatMap((result) => {
+            const branch = result.stdout.trim()
+            if (result.code !== 0) return Effect.fail(new NoBranch({ cwd, reason: result.stderr.trim().slice(0, 200) || `git exited ${result.code}` }))
+            return branch === "" ? Effect.fail(new NoBranch({ cwd, reason: "HEAD is detached" })) : Effect.succeed(branch)
+          })
         )
     })
 
