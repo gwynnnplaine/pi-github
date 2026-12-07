@@ -1,9 +1,10 @@
 {
   "name": "@gwynnnplaine/pi-github",
-  "version": "0.3.3",
-  "description": "Read GitHub issues, PRs, diffs, checks & code from inside Pi — via the gh CLI. Chronological markdown, image extraction, PR review workflows.",
+  "version": "0.4.0",
+  "description": "Read GitHub issues, PRs, diffs, checks & code from inside Pi \u2014 via the gh CLI. Chronological markdown, image extraction, PR review workflows.",
   "author": "Maria <maria@kuuro.net>",
   "license": "MIT",
+  "type": "module",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/gwynnnplaine/pi-github.git"
@@ -19,11 +20,10 @@
     "github",
     "extension"
   ],
-  "packageManager": "bun@1.3.5",
   "files": [
-    "index.ts",
     "src",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "publishConfig": {
@@ -31,13 +31,30 @@
   },
   "pi": {
     "extensions": [
-      "./index.ts"
+      "./src/index.ts"
     ],
     "image": "https://raw.githubusercontent.com/gwynnnplaine/pi-github/main/assets/banner.png"
   },
+  "packageManager": "pnpm@12.23.0",
+  "scripts": {
+    "typecheck": "tsrs --noEmit --fast",
+    "lint": "oxlint --type-aware --deny-warnings",
+    "test": "vitest run",
+    "check": "pnpm typecheck && pnpm lint && pnpm test"
+  },
+  "dependencies": {
+    "@earendil-works/pi-schema": "^1.7.0",
+    "effect": "4.1.7"
+  },
   "peerDependencies": {
-    "@earendil-works/pi-ai": "*",
-    "@earendil-works/pi-coding-agent": "*",
-    "typebox": "*"
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.7.0",
+    "@effect/vitest": "4.1.7",
+    "@types/node": "26.6.11",
+    "oxlint": "1.93.0",
+    "tsrs": "7.1.0-beta.tsrs6",
+    "vitest": "5.1.2"
   }
 }
