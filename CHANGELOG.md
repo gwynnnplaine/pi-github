@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.1] - 2026-12-07
+
+- First release published from GitHub Actions with npm trusted publishing and provenance; the code is the same as 0.4.0.
+- CI actions moved to their Node 24 versions (checkout v7, setup-node v7, pnpm/action-setup v6).
+
 ## [0.4.0] - 2026-12-07
 
 - Rebuilt on Effect 4 and `@earendil-works/pi-schema` (no typebox). Effect loads on the first tool call, not at Pi startup.
