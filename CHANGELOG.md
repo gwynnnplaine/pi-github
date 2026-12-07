@@ -10,4 +10,7 @@
 - All 18 actions are back, one folder each under `src/actions`. Every list (thread entries, participants, images, changes, commits, review comments, checks, directories, globs, code and commit search) pages with the same cursor model.
 - Discussion threads read every comment and reply page, not the first 100 replies.
 - PR-only actions on an issue or discussion say so and point at `format`; a missing image, change or commit names the ids that exist.
+- Breaking: the `number` alias for `id` is gone, and so are `glob_files`'s `offset`/`limit` and the `page` param; every list takes `perPage` and `cursor`.
+- The repository still comes from `git remote origin`, so in a fork it is the fork, not the upstream `gh repo set-default` points at.
+- Releases: pushing a `v*` tag checks it against `package.json`, takes the notes from this file, runs `pnpm check`, publishes to npm and creates the GitHub release.
 - `read_file` numbers lines and names the next `startLine` when cut; `pr_overview` lists failed checks with their links.

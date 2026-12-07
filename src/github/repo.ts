@@ -1,10 +1,10 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import * as Context from "effect/Context"
 import * as Data from "effect/Data"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
 import * as Ref from "effect/Ref"
-import * as Schema from "effect/Schema"
-import { decodeJson, Gh, type UnexpectedResponse } from "./gh.ts"
+import { PiApi } from "../effect/program.ts"
 
 export interface Repo {
   readonly owner: string
@@ -13,33 +13,70 @@ export interface Repo {
 
 export const slug = (repo: Repo): string => `${repo.owner}/${repo.name}`
 
-/** No owner/repo in the call, and the working directory gave none. */
-export class NoRepo extends Data.TaggedError("NoRepo")<{ readonly cwd: string; readonly stderr: string }> {
+/** No owner/repo in the call, and the working directory's `origin` named none. */
+export class NoRepo extends Data.TaggedError("NoRepo")<{ readonly cwd: string; readonly reason: string }> {
   override get message() {
-    return `github: no owner/repo given, and ${this.cwd} is not in a repository with a GitHub remote (gh repo view: ${this.stderr.trim().slice(0, 200) || "no output"}). Pass owner and repo.`
+    return `github: no owner/repo given, and the repository could not be read from git remote origin in ${this.cwd}: ${this.reason}. Pass owner and repo, or run Pi in a clone whose origin is on github.com.`
   }
 }
 
-const RepoView = Schema.Struct({ owner: Schema.Struct({ login: Schema.String }), name: Schema.String })
+const REMOTE_FORMS: ReadonlyArray<RegExp> = [
+  /^git@github\.com:([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i,
+  /^https?:\/\/github\.com\/([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i,
+  /^ssh:\/\/git@github\.com\/([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i
+]
 
-/** The repository a call works on. */
+/** The github.com repository a remote URL names (HTTPS, SSH or scp form); `undefined` for any other host. */
+export const parseRemote = (url: string): Repo | undefined => {
+  const trimmed = url.trim()
+  for (const form of REMOTE_FORMS) {
+    const [, owner, name] = form.exec(trimmed) ?? []
+    if (owner !== undefined && name !== undefined) return { owner, name }
+  }
+  return undefined
+}
+
+/** The one git question the tool asks. */
+export class Git extends Context.Service<Git, {
+  /** `git remote get-url origin` in `cwd`; fails when there is no repository or no origin. */
+  readonly originUrl: (cwd: string) => Effect.Effect<string, NoRepo>
+}>()("github/Git") {
+  static readonly fromPi = (pi: ExtensionAPI) =>
+    Git.of({
+      originUrl: (cwd) =>
+        Effect.tryPromise({
+          try: (signal) => pi.exec("git", ["remote", "get-url", "origin"], { cwd, signal, timeout: 10_000 }),
+          catch: (cause) => new NoRepo({ cwd, reason: `git did not run: ${String(cause)}` })
+        }).pipe(
+          Effect.flatMap((result) =>
+            result.code === 0
+              ? Effect.succeed(result.stdout)
+              : Effect.fail(new NoRepo({ cwd, reason: result.stderr.trim().slice(0, 200) || `git exited ${result.code}` })))
+        )
+    })
+
+  static readonly layer = Layer.effect(Git, Effect.map(PiApi, Git.fromPi))
+}
+
+/**
+ * The repository a call works on: the one given, else `origin`'s. In a fork
+ * that is the fork itself, whatever `gh repo set-default` says.
+ */
 export class Repos extends Context.Service<Repos, {
-  /** `given`, else the repository of `cwd`, read once per directory: one gh round trip saved on each later call. */
-  readonly resolve: (given: Repo | undefined, cwd: string) => Effect.Effect<Repo, NoRepo | UnexpectedResponse>
+  /** `given`, else origin's repository in `cwd`, read once per directory. */
+  readonly resolve: (given: Repo | undefined, cwd: string) => Effect.Effect<Repo, NoRepo>
 }>()("github/Repos") {
   static readonly make = Effect.gen(function*() {
-    const gh = yield* Gh
+    const git = yield* Git
     const known = yield* Ref.make<ReadonlyMap<string, Repo>>(new Map())
     return Repos.of({
       resolve: Effect.fn("github.repo")(function*(given, cwd) {
         if (given !== undefined) return given
         const cached = (yield* Ref.get(known)).get(cwd)
         if (cached !== undefined) return cached
-        const view = yield* gh.run("repo", ["repo", "view", "--json", "owner,name"], cwd).pipe(
-          Effect.catchTag("GhFailed", (e) => Effect.fail(new NoRepo({ cwd, stderr: e.stderr }))),
-          Effect.flatMap(decodeJson("repo", RepoView))
-        )
-        const repo: Repo = { owner: view.owner.login, name: view.name }
+        const url = yield* git.originUrl(cwd)
+        const repo = parseRemote(url)
+        if (repo === undefined) return yield* new NoRepo({ cwd, reason: `origin is ${url.trim()}, not a github.com repository` })
         yield* Ref.update(known, (all) => new Map([...all, [cwd, repo]]))
         return repo
       })

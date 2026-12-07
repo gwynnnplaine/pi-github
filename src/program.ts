@@ -11,12 +11,12 @@ import { defineProgram, PiApi, PiToolContext } from "./effect/program.ts"
 import { Downloads } from "./github/download.ts"
 import { Gh } from "./github/gh.ts"
 import { Reads } from "./github/reads.ts"
-import { Repos } from "./github/repo.ts"
+import { Git, Repos } from "./github/repo.ts"
 import { spec } from "./spec.ts"
 
 const GhLive = Layer.effect(Gh, Effect.map(PiApi, Gh.fromPi))
 
-export const ServicesLive = Layer.mergeAll(Repos.layer, Reads.layer).pipe(
+export const ServicesLive = Layer.mergeAll(Repos.layer.pipe(Layer.provide(Git.layer)), Reads.layer).pipe(
   Layer.provideMerge(GhLive),
   Layer.merge(Downloads.layer)
 )

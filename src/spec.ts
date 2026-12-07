@@ -59,7 +59,7 @@ export const GITHUB_PARAMS = obj({
       "Every list returns exactly perPage items until the last page, names its total, and prints a cursor for the next page."
     ].join(" ")
   }),
-  owner: opt(str({ minLength: 1, description: "Repository owner or org. Defaults to the working directory's GitHub repository." })),
+  owner: opt(str({ minLength: 1, description: "Repository owner or org. Defaults to the working directory's git remote origin." })),
   repo: opt(str({ minLength: 1, description: "Repository name. Pass with owner, or leave both out." })),
   id: opt(int({ minimum: 1, description: "Issue, PR or discussion number, for thread and PR actions." })),
   entity: opt(oneOf(["issue", "pr", "discussion"], { description: "What id is. Detected when left out." })),
