@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.4.0] - 2026-12-07
 
 - Rebuilt on Effect 4 and `@earendil-works/pi-schema` (no typebox). Effect loads on the first tool call, not at Pi startup.
 - `list_issues` and `list_prs` page through GitHub's GraphQL search: exactly `perPage` results until the last page, the total in every reply, and an opaque cursor bound to its search. `list_issues` no longer mixes in pull requests and comes back short.
