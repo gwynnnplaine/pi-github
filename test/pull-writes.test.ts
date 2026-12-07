@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
 import * as Effect from "effect/Effect"
-import { InvalidRequest, NotFound } from "../src/actions/action.ts"
+import { InvalidRequest, NotFound, PartialWrite } from "../src/actions/action.ts"
 import { GhFailed } from "../src/github/gh.ts"
 import type { WriteParams } from "../src/spec.ts"
 import { BASE, failureOf, fieldsOf, type GhCall, runWrite, type Routes, textOf } from "./harness.ts"
@@ -68,9 +68,7 @@ describe("create_pr", () => {
         base: "main",
         isDraft: true,
         isCreated: true,
-        applied: ["added labels bug, ui", "requested review from alice, acme/core"],
-        failed: undefined,
-        skipped: []
+        applied: ["added labels bug, ui", "requested review from alice, acme/core"]
       })
     }))
 
@@ -110,21 +108,20 @@ describe("create_pr", () => {
   it.effect("reports the PR and the failed follow-up when labels fail after it was created", () =>
     Effect.gen(function*() {
       const calls: Array<GhCall> = []
-      const reply = yield* run({ action: "create_pr", title: "T", addLabels: ["nope"], reviewers: ["alice"] }, {
+      const error = failureOf(yield* Effect.exit(run({ action: "create_pr", title: "T", addLabels: ["nope"], reviewers: ["alice"] }, {
         [CURRENT]: [],
         [BASE]: REPO_SETTINGS,
         "POST /repos/o/r/pulls": created,
         "POST /repos/o/r/issues/5/labels": refused("gh: Forbidden (HTTP 403)"),
         "POST /repos/o/r/pulls/5/requested_reviewers": {}
-      }, calls)
-      const text = textOf(reply)
-      assert.include(text, "Opened o/r#5")
-      assert.include(text, created.html_url)
-      assert.include(text, "FAILED add labels nope")
-      assert.include(text, "HTTP 403")
-      assert.include(text, "- not run: request review from alice")
-      assert.deepStrictEqual(reply.details?.["failed"], "add labels nope")
-      assert.deepStrictEqual(reply.details?.["skipped"], ["request review from alice"])
+      }, calls)))
+      assert.instanceOf(error, PartialWrite)
+      assert.include(error.message, created.html_url)
+      assert.include(error.message, "HTTP 403")
+      assert.include(error.message, "github pr_overview id 5")
+      assert.deepStrictEqual(error.applied, ["opened o/r#5 (feature into main)"])
+      assert.deepStrictEqual(error.failed.map((f) => f.label), ["add labels nope"])
+      assert.deepStrictEqual(error.skipped, ["request review from alice"])
       assert.lengthOf(writesOf(calls), 2)
     }))
 
@@ -189,25 +186,18 @@ describe("update_pr", () => {
   it.effect("lists what was applied before a step failed, and stops", () =>
     Effect.gen(function*() {
       const calls: Array<GhCall> = []
-      const reply = yield* run({ action: "update_pr", title: "T", addLabels: ["bug"], reviewers: ["alice"] }, {
+      const error = failureOf(yield* Effect.exit(run({ action: "update_pr", title: "T", addLabels: ["bug"], reviewers: ["alice"] }, {
         ...ON_PR2,
         "PATCH /repos/o/r/pulls/2": {},
         "POST /repos/o/r/issues/2/labels": refused("gh: Unprocessable (HTTP 422)"),
         "POST /repos/o/r/pulls/2/requested_reviewers": {}
-      }, calls)
-      const text = textOf(reply)
-      assert.include(text, "only in part")
-      assert.include(text, "- updated title")
-      assert.include(text, "FAILED add labels bug")
-      assert.include(text, "- not run: request review from alice")
-      assert.deepStrictEqual(reply.details, {
-        repo: "o/r",
-        number: 2,
-        url: URL2,
-        applied: ["updated title"],
-        failed: "add labels bug",
-        skipped: ["request review from alice"]
-      })
+      }, calls)))
+      assert.instanceOf(error, PartialWrite)
+      assert.include(error.message, "only in part")
+      assert.include(error.message, URL2)
+      assert.deepStrictEqual(error.applied, ["updated title"])
+      assert.deepStrictEqual(error.failed.map((f) => f.label), ["add labels bug"])
+      assert.deepStrictEqual(error.skipped, ["request review from alice"])
       assert.lengthOf(writesOf(calls), 2)
     }))
 
@@ -427,8 +417,8 @@ describe("rerun_checks", () => {
         { route: "POST /repos/o/r/actions/jobs/11/rerun", fields: [] },
         { route: "POST /repos/o/r/check-runs/13/rerequest", fields: [] }
       ])
-      assert.deepStrictEqual(reply.details, { repo: "o/r", number: 2, url: URL2, headSha: SHA, rerun: ["build", "codecov"], failed: [] })
-      assert.include(textOf(reply), "Re-ran 2 of 2 checks")
+      assert.deepStrictEqual(reply.details, { repo: "o/r", number: 2, url: URL2, headSha: SHA, rerun: ["build", "codecov"] })
+      assert.include(textOf(reply), "Re-ran 2 checks")
     }))
 
   it.effect("re-runs the named check, ignoring case, even when it passed", () =>
@@ -448,16 +438,16 @@ describe("rerun_checks", () => {
 
   it.effect("reports a check that could not be re-run next to those that were", () =>
     Effect.gen(function*() {
-      const reply = yield* run({ action: "rerun_checks" }, {
+      const error = failureOf(yield* Effect.exit(run({ action: "rerun_checks" }, {
         ...ON_PR2,
         [CHECKS]: checks,
         "POST /repos/o/r/actions/jobs/11/rerun": refused("gh: Forbidden (HTTP 403) Must have admin rights"),
         "POST /repos/o/r/check-runs/13/rerequest": {}
-      })
-      assert.include(textOf(reply), "Re-ran 1 of 2 checks")
-      assert.include(textOf(reply), "NOT re-run: build")
-      assert.include(textOf(reply), "- re-run: codecov")
-      assert.deepStrictEqual(reply.details?.["rerun"], ["codecov"])
+      })))
+      assert.instanceOf(error, PartialWrite)
+      assert.include(error.message, "Must have admin rights")
+      assert.deepStrictEqual(error.applied, ["re-ran codecov"])
+      assert.deepStrictEqual(error.failed.map((f) => f.label), ["re-run build"])
     }))
 
   it.effect("says so and changes nothing when no check is failing", () =>

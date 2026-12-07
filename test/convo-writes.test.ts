@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
 import * as Effect from "effect/Effect"
-import { InvalidRequest, NotFound } from "../src/actions/action.ts"
+import { InvalidRequest, NotFound, PartialWrite } from "../src/actions/action.ts"
 import { GhFailed } from "../src/github/gh.ts"
 import type { WriteParams } from "../src/spec.ts"
 import { BASE, Dynamic, failureOf, fieldsOf, type GhCall, runWrite, textOf } from "./harness.ts"
@@ -115,7 +115,8 @@ describe("reply_thread", () => {
       assert.include(queries[0], "addPullRequestReviewThreadReply")
       assert.include(queries[1], "resolveReviewThread(input: { threadId: $threadId })")
       assert.deepEqual(fieldsOf(lastWrite(calls).args).filter(([k]) => k !== "query"), [["threadId", "PRRT_1"]])
-      assert.include(textOf(reply), "Resolved the thread")
+      assert.include(textOf(reply), "replied: ")
+      assert.include(textOf(reply), "resolved the thread")
     }))
 
   it.effect("reopens without a reply", () =>
@@ -125,12 +126,12 @@ describe("reply_thread", () => {
       const reply = yield* runWrite({ action: "reply_thread", threadId: "PRRT_1", resolved: false }, { routes: { graphql: graphqlRoute(queries) }, calls })
       assert.lengthOf(queries, 1)
       assert.include(queries[0], "unresolveReviewThread(input: { threadId: $threadId })")
-      assert.include(textOf(reply), "Reopened review thread PRRT_1")
+      assert.strictEqual(textOf(reply), "Review thread PRRT_1: reopened the thread.")
     }))
 
   it.effect("says the reply was posted when the resolve failed", () =>
     Effect.gen(function*() {
-      const reply = yield* runWrite({ action: "reply_thread", threadId: "PRRT_1", body: "done", resolved: true }, {
+      const error = failureOf(yield* Effect.exit(runWrite({ action: "reply_thread", threadId: "PRRT_1", body: "done", resolved: true }, {
         routes: {
           graphql: new Dynamic((args) =>
             (args.find((a) => a.startsWith("query=")) ?? "").includes("addPullRequestReviewThreadReply")
@@ -138,12 +139,11 @@ describe("reply_thread", () => {
               : refused("reply_thread", "gh: timeout")
           )
         }
-      })
-      const text = textOf(reply)
-      assert.include(text, "discussion_r5")
-      assert.include(text, "reply was posted")
-      assert.include(text, "NOT resolved or that is uncertain")
-      assert.strictEqual(reply.details["isPartial"], true)
+      })))
+      assert.instanceOf(error, PartialWrite)
+      assert.include(error.message, "discussion_r5")
+      assert.include(error.message, "gh: timeout")
+      assert.deepStrictEqual(error.failed.map((f) => f.label), ["resolve the thread"])
     }))
 
   it.effect("points at list_review_comments for a bad thread id", () =>
@@ -247,23 +247,22 @@ describe("update_issue", () => {
       assert.include(text, "removed label good first issue")
       assert.include(text, "label stale was not set")
       assert.include(text, "assigned bob")
-      assert.strictEqual(reply.details["isPartial"], false)
+      assert.deepEqual(reply.details["applied"], ["added labels bug", "removed label good first issue", "label stale was not set", "assigned bob"])
     }))
 
   it.effect("lists what was applied when a later step fails", () =>
     Effect.gen(function*() {
       const calls: Array<GhCall> = []
-      const reply = yield* run({ action: "update_issue", id: 3, title: "New", addLabels: ["bug"], assignees: ["ghost"] }, {
+      const error = failureOf(yield* Effect.exit(run({ action: "update_issue", id: 3, title: "New", addLabels: ["bug"], assignees: ["ghost"] }, {
         [`PATCH ${BASE}/issues/3`]: { html_url: "https://github.com/o/r/issues/3" },
         [`POST ${BASE}/issues/3/labels`]: [],
         [`POST ${BASE}/issues/3/assignees`]: new GhFailed({ operation: "update_issue", code: 1, stderr: "gh: Validation Failed (HTTP 422)", isKilled: false, effect: "write" })
-      }, calls)
-      const text = textOf(reply)
-      assert.include(text, "stopped part-way")
-      assert.include(text, "updated title; added labels bug")
-      assert.include(text, "HTTP 422")
-      assert.strictEqual(reply.details["isPartial"], true)
-      assert.deepEqual(reply.details["applied"], ["updated title", "added labels bug"])
+      }, calls)))
+      assert.instanceOf(error, PartialWrite)
+      assert.include(error.message, "HTTP 422")
+      assert.include(error.message, "github format id 3")
+      assert.deepEqual(error.applied, ["updated title", "added labels bug"])
+      assert.deepEqual(error.failed.map((f) => f.label), ["assign ghost"])
     }))
 
   it.effect("fails as the error itself when the first step fails", () =>

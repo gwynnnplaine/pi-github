@@ -2,7 +2,7 @@
 import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
 import type { WriteParams } from "../../spec.ts"
-import { defineAction, NotFound, parsePull, pullNumberOf, reply } from "../../actions/action.ts"
+import { defineAction, type FailedStep, NotFound, parsePull, PartialWrite, pullNumberOf, reply } from "../../actions/action.ts"
 import { restSendIgnoring } from "../../github/gh.ts"
 import { type Check, fetchChecks, fetchPull } from "../../github/pull.ts"
 import { slug } from "../../github/repo.ts"
@@ -50,13 +50,24 @@ export default defineAction<Request, WriteParams>({
         )
       ).pipe(Effect.map((result) => ({ check, result }))))
     const rerun = results.filter((r) => Result.isSuccess(r.result)).map((r) => r.check.name)
-    const failed = results.flatMap((r) => (Result.isFailure(r.result) ? [{ name: r.check.name, error: r.result.failure.message }] : []))
-    const lines = results.map((r) =>
-      Result.isSuccess(r.result) ? `- re-run: ${r.check.name}` : `- NOT re-run: ${r.check.name}: ${r.result.failure.message}`
-    )
+    const failed = results.flatMap((r): ReadonlyArray<FailedStep> =>
+      Result.isFailure(r.result) ? [{ label: `re-run ${r.check.name}`, reason: r.result.failure.message }] : [])
+    const [only] = results
+    if (results.length === 1 && only !== undefined && Result.isFailure(only.result)) return yield* only.result.failure
+    if (failed.length > 0) {
+      return yield* new PartialWrite({
+        action: call.action,
+        subject: `${repo}#${number} checks at ${pr.headSha.slice(0, 7)}`,
+        url: pr.url,
+        applied: rerun.map((name) => `re-ran ${name}`),
+        failed,
+        skipped: [],
+        readBack: `github list_pr_checks id ${number}`
+      })
+    }
     return reply(
-      [`Re-ran ${rerun.length} of ${results.length} check${results.length === 1 ? "" : "s"} on ${repo}#${number} at ${pr.headSha.slice(0, 7)}: ${pr.url}`, ...lines].join("\n"),
-      { repo, number, url: pr.url, headSha: pr.headSha, rerun, failed }
+      [`Re-ran ${rerun.length} check${rerun.length === 1 ? "" : "s"} on ${repo}#${number} at ${pr.headSha.slice(0, 7)}: ${pr.url}`, ...rerun.map((name) => `- ${name}`)].join("\n"),
+      { repo, number, url: pr.url, headSha: pr.headSha, rerun }
     )
   })
 })

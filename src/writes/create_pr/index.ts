@@ -5,7 +5,8 @@ import * as Schema from "effect/Schema"
 import type { WriteParams } from "../../spec.ts"
 import { defineAction, InvalidRequest, reply } from "../../actions/action.ts"
 import { GhFailed, restGet, restSend } from "../../github/gh.ts"
-import { addLabelsStep, readRepoSettings, reviewersStep, runSteps, type Step, stepsDetails, stepsLines } from "../../github/pullWrite.ts"
+import { readRepoSettings } from "../../github/pullWrite.ts"
+import { addLabelsStep, reviewersStep, runSteps, type Step } from "../steps.ts"
 import { Git, slug } from "../../github/repo.ts"
 
 interface Request {
@@ -70,15 +71,18 @@ export default defineAction<Request, WriteParams>({
           })
           : error)
     )
+    const opened = `opened ${repo}#${created.number} (${head} into ${base}${request.isDraft ? ", draft" : ""})`
     const steps: ReadonlyArray<Step> = [
-      ...(request.labels.length === 0 ? [] : [addLabelsStep(call.action, call.repo, created.number, request.labels)]),
-      ...(request.reviewers.length === 0 ? [] : [reviewersStep(call.action, call.repo, created.number, request.reviewers)])
+      ...(request.labels.length === 0 ? [] : [addLabelsStep(call, call.repo, created.number, request.labels)]),
+      ...(request.reviewers.length === 0 ? [] : [reviewersStep(call, call.repo, created.number, request.reviewers)])
     ]
-    const outcome = yield* runSteps(steps)
-    const headline = outcome.failed === undefined
-      ? `Opened ${repo}#${created.number} (${head} into ${base}${request.isDraft ? ", draft" : ""}): ${created.html_url}`
-      : `Opened ${repo}#${created.number} (${head} into ${base}): ${created.html_url}\nThe PR exists, but a follow-up step failed; fix it with github_write update_pr id ${created.number}.`
-    return reply([headline, ...stepsLines(outcome)].join("\n"), {
+    const [, ...followUps] = yield* runSteps(
+      call,
+      { name: `${repo}#${created.number}`, url: created.html_url, readBack: `github pr_overview id ${created.number}` },
+      steps,
+      [opened]
+    )
+    return reply([`Opened ${repo}#${created.number} (${head} into ${base}${request.isDraft ? ", draft" : ""}): ${created.html_url}`, ...followUps.map((line) => `- ${line}`)].join("\n"), {
       repo,
       number: created.number,
       url: created.html_url,
@@ -86,7 +90,7 @@ export default defineAction<Request, WriteParams>({
       base,
       isDraft: request.isDraft,
       isCreated: true,
-      ...stepsDetails(outcome)
+      applied: followUps
     })
   })
 })

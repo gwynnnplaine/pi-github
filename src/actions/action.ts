@@ -50,6 +50,35 @@ export class NotAPullRequest extends Data.TaggedError("NotAPullRequest")<{
   }
 }
 
+/** One write step that did not happen, or whose outcome is unknown; `reason` is its error's own message. */
+export interface FailedStep {
+  readonly label: string
+  readonly reason: string
+}
+
+/**
+ * A write made of several requests stopped after changing something: the
+ * error carries what was applied, so the agent never retries a step that
+ * already happened or reports a change that did not.
+ */
+export class PartialWrite extends Data.TaggedError("PartialWrite")<{
+  readonly action: AnyActionName
+  /** What was being changed, such as `o/r#12`. */
+  readonly subject: string
+  readonly url: string | undefined
+  readonly applied: ReadonlyArray<string>
+  readonly failed: ReadonlyArray<FailedStep>
+  readonly skipped: ReadonlyArray<string>
+  /** The read that shows the current state, such as `github pr_overview id 12`. */
+  readonly readBack: string
+}> {
+  override get message() {
+    const failed = this.failed.map((f) => `${f.label} (${f.reason})`).join("; ")
+    const skipped = this.skipped.length === 0 ? "" : ` Not attempted: ${this.skipped.join("; ")}.`
+    return `github ${this.action}: ${this.subject} was changed only in part${this.url === undefined ? "" : ` (${this.url})`}. Applied: ${this.applied.join("; ") || "none"}. Failed: ${failed}.${skipped} Read it back with ${this.readBack} before retrying only what is missing.`
+  }
+}
+
 export type ActionError =
   | InvalidRequest
   | NotFound
@@ -60,6 +89,7 @@ export type ActionError =
   | DownloadFailed
   | NoBranch
   | NoRepo
+  | PartialWrite
 
 export type Services = Gh | Reads | Downloads | Git | Repos
 

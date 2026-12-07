@@ -95,7 +95,7 @@ Two tools: `github` reads, `github_write` changes things. Each takes an `action`
 | `create_issue` | `title`, `body`, `addLabels`, `assignees` |
 | `update_issue` | `title`, `body`, `state`, `addLabels`, `removeLabels`, `assignees` |
 
-`expectedHeadSha` is the head SHA `pr_overview` printed. If someone pushed since, merge and approve refuse and name the new SHA, so nothing is approved or merged unread. A failed write says whether GitHub refused it (nothing changed) or the outcome is unknown (read it back before retrying); a write with several steps says which ones were applied.
+`expectedHeadSha` is the head SHA `pr_overview` printed. If someone pushed since, merge and approve refuse and name the new SHA, so nothing is approved or merged unread. A failed write says whether GitHub refused it (nothing changed) or the outcome is unknown (read it back before retrying); a write with several steps that stops part-way is a tool error listing what was applied, what failed and what was not tried, so only the missing part is retried.
 
 ## Paging
 

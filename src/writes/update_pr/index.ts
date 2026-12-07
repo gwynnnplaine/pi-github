@@ -5,7 +5,8 @@ import * as Schema from "effect/Schema"
 import type { WriteParams } from "../../spec.ts"
 import { defineAction, parsePull, pullNumberOf, reply } from "../../actions/action.ts"
 import { type Field, graphql, restSendIgnoring } from "../../github/gh.ts"
-import { addLabelsStep, readPull, removeLabelStep, reviewersStep, runSteps, type Step, stepsDetails, stepsLines } from "../../github/pullWrite.ts"
+import { readPull } from "../../github/pullWrite.ts"
+import { addLabelsStep, removeLabelStep, reviewersStep, runSteps, type Step } from "../steps.ts"
 import { slug } from "../../github/repo.ts"
 
 interface Request {
@@ -73,15 +74,11 @@ export default defineAction<Request, WriteParams>({
               Effect.as(ready ? "marked ready for review" : "converted to draft")
             )
         }]),
-      ...(request.addLabels.length === 0 ? [] : [addLabelsStep(call.action, call.repo, number, request.addLabels)]),
-      ...request.removeLabels.map((label) => removeLabelStep(call.action, call.repo, number, label)),
-      ...(request.reviewers.length === 0 ? [] : [reviewersStep(call.action, call.repo, number, request.reviewers)])
+      ...(request.addLabels.length === 0 ? [] : [addLabelsStep(call, call.repo, number, request.addLabels)]),
+      ...request.removeLabels.map((label) => removeLabelStep(call, call.repo, number, label)),
+      ...(request.reviewers.length === 0 ? [] : [reviewersStep(call, call.repo, number, request.reviewers)])
     ]
-    const outcome = yield* runSteps(steps)
-    if (outcome.failed !== undefined && outcome.applied.length === 0) return yield* outcome.failed.error
-    const headline = outcome.failed === undefined
-      ? `Updated ${repo}#${number}: ${pr.url}`
-      : `Updated ${repo}#${number} only in part: ${pr.url}\nThe steps below ran in order; read the PR (github pr_overview) before retrying the failed one.`
-    return reply([headline, ...stepsLines(outcome)].join("\n"), { repo, number, url: pr.url, ...stepsDetails(outcome) })
+    const applied = yield* runSteps(call, { name: `${repo}#${number}`, url: pr.url, readBack: `github pr_overview id ${number}` }, steps)
+    return reply([`Updated ${repo}#${number}: ${pr.url}`, ...applied.map((line) => `- ${line}`)].join("\n"), { repo, number, url: pr.url, applied })
   })
 })

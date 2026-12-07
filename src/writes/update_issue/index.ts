@@ -2,10 +2,11 @@
 import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
 import { defineAction, entityOf, InvalidRequest, reply } from "../../actions/action.ts"
-import type { Field, Gh, GhFailed, UnexpectedResponse } from "../../github/gh.ts"
-import { addIssueAssignees, addIssueLabels, patchIssue, removeIssueLabel } from "../../github/issueWrite.ts"
+import type { Field } from "../../github/gh.ts"
+import { addIssueAssignees, patchIssue } from "../../github/issueWrite.ts"
 import { slug } from "../../github/repo.ts"
 import type { WriteParams } from "../../spec.ts"
+import { addLabelsStep, removeLabelStep, runSteps, type Step } from "../steps.ts"
 
 interface Request {
   readonly id: number
@@ -15,11 +16,6 @@ interface Request {
   readonly addLabels: ReadonlyArray<string>
   readonly removeLabels: ReadonlyArray<string>
   readonly assignees: ReadonlyArray<string>
-}
-
-/** One request of the update: what it reports when it ran, and the issue URL if the answer carried it. */
-interface Step {
-  readonly done: Effect.Effect<{ readonly said: string; readonly url?: string | undefined }, GhFailed | UnexpectedResponse, Gh>
 }
 
 const CHANGES = "title, body, state, addLabels, removeLabels or assignees"
@@ -49,7 +45,7 @@ export default defineAction<Request, WriteParams>({
     if (entity === "discussion") {
       return yield* new InvalidRequest({ action: call.action, reason: `${repo}#${request.id} is a discussion, and update_issue does not change discussions.` })
     }
-    const fallbackUrl = `https://github.com/${repo}/issues/${request.id}`
+    const url = `https://github.com/${repo}/issues/${request.id}`
     const patch: ReadonlyArray<Field> = [
       ...(request.title === undefined ? [] : [["title", request.title] satisfies Field]),
       ...(request.body === undefined ? [] : [["body", request.body] satisfies Field]),
@@ -60,45 +56,19 @@ export default defineAction<Request, WriteParams>({
       request.title === undefined ? undefined : "title",
       request.body === undefined ? undefined : "body",
       request.state === undefined ? undefined : `state ${request.state}`
-    ].filter((part) => part !== undefined)
+    ].filter((part) => part !== undefined).join(", ")
     const steps: ReadonlyArray<Step> = [
-      ...(patch.length === 0
-        ? []
-        : [{
-          done: Effect.map(patchIssue(call.action, call.repo, request.id, patch), (url) => ({ said: `updated ${patched.join(", ")}`, url }))
-        }]),
-      ...(request.addLabels.length === 0
-        ? []
-        : [{
-          done: Effect.as(addIssueLabels(call.action, call.repo, request.id, request.addLabels), { said: `added labels ${request.addLabels.join(", ")}` })
-        }]),
-      ...request.removeLabels.map((label): Step => ({
-        done: removeIssueLabel(call.action, call.repo, request.id, label).pipe(
-          Effect.as({ said: `removed label ${label}` }),
-          Effect.catchTag("GhFailed", (error) =>
-            error.isNotFound ? Effect.succeed({ said: `label ${label} was not set, so nothing to remove` }) : Effect.fail(error))
-        )
-      })),
+      ...(patch.length === 0 ? [] : [{ label: `update ${patched}`, run: Effect.as(patchIssue(call.action, call.repo, request.id, patch), `updated ${patched}`) }]),
+      ...(request.addLabels.length === 0 ? [] : [addLabelsStep(call, call.repo, request.id, request.addLabels)]),
+      ...request.removeLabels.map((label) => removeLabelStep(call, call.repo, request.id, label)),
       ...(request.assignees.length === 0
         ? []
         : [{
-          done: Effect.as(addIssueAssignees(call.action, call.repo, request.id, request.assignees), { said: `assigned ${request.assignees.join(", ")}` })
+          label: `assign ${request.assignees.join(", ")}`,
+          run: Effect.as(addIssueAssignees(call.action, call.repo, request.id, request.assignees), `assigned ${request.assignees.join(", ")}`)
         }])
     ]
-    const applied: Array<string> = []
-    let url = fallbackUrl
-    for (const step of steps) {
-      const outcome = yield* Effect.result(step.done)
-      if (Result.isFailure(outcome)) {
-        if (applied.length === 0) return yield* Effect.fail(outcome.failure)
-        return reply(
-          `Update of ${repo}#${request.id} stopped part-way (${url}). Applied before the failure: ${applied.join("; ")}. Not applied: this step and any after it. The failed step: ${outcome.failure.message}`,
-          { repo, number: request.id, url, applied, isPartial: true }
-        )
-      }
-      applied.push(outcome.success.said)
-      url = outcome.success.url ?? url
-    }
-    return reply(`Updated issue ${repo}#${request.id} (${url}): ${applied.join("; ")}.`, { repo, number: request.id, url, applied, isPartial: false })
+    const applied = yield* runSteps(call, { name: `${repo}#${request.id}`, url, readBack: `github format id ${request.id}` }, steps)
+    return reply([`Updated issue ${repo}#${request.id}: ${url}`, ...applied.map((line) => `- ${line}`)].join("\n"), { repo, number: request.id, url, applied })
   })
 })

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- New `github_write` tool: `create_pr`, `update_pr`, `merge_pr`, `review_pr`, `rerun_checks`, `comment`, `reply_thread`, `create_issue`, `update_issue`. Merge and approve need `expectedHeadSha` and refuse if the PR moved. A failed write says whether GitHub refused it or the outcome is unknown.
+- New `github_write` tool: `create_pr`, `update_pr`, `merge_pr`, `review_pr`, `rerun_checks`, `comment`, `reply_thread`, `create_issue`, `update_issue`. Merge and approve need `expectedHeadSha` and refuse if the PR moved. A failed write says whether GitHub refused it or the outcome is unknown. A write of several requests that stops part-way fails as a Pi tool error naming what was applied, what failed and what was not tried, plus the read that shows the current state.
 - PR actions default to the current branch's open PR when `id` is left out.
 - `pr_overview` shows mergeability, commits behind the base, auto-merge, unresolved review threads and the full head SHA.
 - `list_review_comments` lists review threads with their ids and resolved/outdated marks; `threadState` filters them.
