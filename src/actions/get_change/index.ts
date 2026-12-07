@@ -5,31 +5,31 @@ import * as Result from "effect/Result"
 import { Reads } from "../../github/reads.ts"
 import { slug } from "../../github/repo.ts"
 import { clip } from "../../paging.ts"
-import { defineAction, NotFound, parseTarget, reply, requirePull, type Target } from "../action.ts"
+import { defineAction, NotFound, parsePull, pullNumberOf, reply } from "../action.ts"
 
 /** The diff's share of the reply; the header takes the rest. */
 const MAX_PATCH_BYTES = DEFAULT_MAX_BYTES - 2048
 
-export default defineAction<Target & { readonly changeId: number }>({
+export default defineAction<{ readonly id: number | undefined; readonly changeId: number }>({
   parse: (params) => {
-    const target = parseTarget(params)
+    const target = parsePull(params)
     if (Result.isFailure(target)) return Result.fail(target.failure)
     if (params.changeId === undefined) return Result.fail("changeId is required: the change number list_changes printed.")
     return Result.succeed({ ...target.success, changeId: params.changeId })
   },
   run: Effect.fn("github.get_change")(function*(request, call) {
-    yield* requirePull(call, request)
-    const changes = yield* Effect.flatMap(Reads, (reads) => reads.changes(call.repo, request.id))
+    const number = yield* pullNumberOf(call, request.id)
+    const changes = yield* Effect.flatMap(Reads, (reads) => reads.changes(call.repo, number))
     const change = changes.find((c) => c.id === request.changeId)
     if (change === undefined) {
       return yield* new NotFound({
         action: call.action,
-        what: `change #${request.changeId} in ${slug(call.repo)}#${request.id}`,
+        what: `change #${request.changeId} in ${slug(call.repo)}#${number}`,
         hint: `It has changes #1 to #${changes.length}; list_changes shows them.`
       })
     }
     const lines = [
-      `# Change #${change.id} in ${slug(call.repo)}#${request.id}: ${change.filename}`,
+      `# Change #${change.id} in ${slug(call.repo)}#${number}: ${change.filename}`,
       `${change.status}, +${change.additions} −${change.deletions}${change.previousFilename === undefined ? "" : `, renamed from ${change.previousFilename}`}`,
       ""
     ]
@@ -38,6 +38,6 @@ export default defineAction<Target & { readonly changeId: number }>({
     } else {
       lines.push("```diff", clip(change.patch, MAX_PATCH_BYTES, "diff"), "```")
     }
-    return reply(lines.join("\n"), { repo: slug(call.repo), number: request.id, changeId: change.id, file: change.filename })
+    return reply(lines.join("\n"), { repo: slug(call.repo), number: number, changeId: change.id, file: change.filename })
   })
 })

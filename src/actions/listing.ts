@@ -12,9 +12,12 @@ export type ListKind = "Issue" | "PullRequest"
 
 export type State = "open" | "closed" | "all"
 
+export type Involvement = "all" | "reviewing" | "authored"
+
 export interface ListRequest {
   readonly of: ListKind
   readonly state: State
+  readonly involvement: Involvement
   readonly query: string | undefined
   readonly perPage: number
 }
@@ -36,6 +39,18 @@ export const searchOf = (request: ListRequest, repo: Repo): string => {
       return absurd(request.state)
   }
   parts.push("sort:updated-desc")
+  switch (request.involvement) {
+    case "reviewing":
+      parts.push("review-requested:@me")
+      break
+    case "authored":
+      parts.push("author:@me")
+      break
+    case "all":
+      break
+    default:
+      return absurd(request.involvement)
+  }
   if (request.query !== undefined) parts.push(request.query)
   return parts.join(" ")
 }
@@ -69,7 +84,10 @@ export const listAction = (of: ListKind) =>
           `query must not set ${reserved[1]}: the tool sets repo:, is:issue/is:pr, is:open/is:closed (use state) and sort: itself. Remove it from query.`
         )
       }
-      return Result.succeed({ of, state: params.state ?? "open", query: query === "" ? undefined : query, perPage: perPageOf(params) })
+      if (of === "Issue" && params.involvement !== undefined) {
+        return Result.fail("involvement applies to list_prs only (review requests and authorship of pull requests). Remove it, or put `author:<login>` in query.")
+      }
+      return Result.succeed({ of, state: params.state ?? "open", involvement: params.involvement ?? "all", query: query === "" ? undefined : query, perPage: perPageOf(params) })
     },
     run: Effect.fn("github.list")(function*(request, call) {
       const search = searchOf(request, call.repo)

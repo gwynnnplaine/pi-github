@@ -5,7 +5,7 @@ import type { Change } from "../../github/pull.ts"
 import { Reads } from "../../github/reads.ts"
 import { slug } from "../../github/repo.ts"
 import { renderPage } from "../../paging.ts"
-import { defineAction, keyOf, parseTarget, perPageOf, reply, requirePull, startOf, type Target } from "../action.ts"
+import { defineAction, keyOf, parsePull, perPageOf, pullNumberOf, reply, startOf } from "../action.ts"
 
 export const changeLine = (c: Change): string => {
   const renamed = c.previousFilename === undefined ? "" : ` (from ${c.previousFilename})`
@@ -13,12 +13,12 @@ export const changeLine = (c: Change): string => {
   return `- change #${c.id}: ${c.filename}${renamed} (${c.status}, +${c.additions} −${c.deletions}${patch})`
 }
 
-export default defineAction<Target & { readonly perPage: number }>({
-  parse: (params) => Result.map(parseTarget(params), (target) => ({ ...target, perPage: perPageOf(params) })),
+export default defineAction<{ readonly id: number | undefined; readonly perPage: number }>({
+  parse: (params) => Result.map(parsePull(params), (target) => ({ ...target, perPage: perPageOf(params) })),
   run: Effect.fn("github.list_changes")(function*(request, call) {
-    yield* requirePull(call, request)
-    const changes = yield* Effect.flatMap(Reads, (reads) => reads.changes(call.repo, request.id))
-    const key = keyOf(call, `#${request.id}`)
+    const number = yield* pullNumberOf(call, request.id)
+    const changes = yield* Effect.flatMap(Reads, (reads) => reads.changes(call.repo, number))
+    const key = keyOf(call, `#${number}`)
     const position = yield* startOf(call, key)
     const out = renderPage({
       key,
@@ -27,11 +27,11 @@ export default defineAction<Target & { readonly perPage: number }>({
       source: { kind: "Offset" },
       total: changes.length,
       items: changes.slice(position.shown, position.shown + request.perPage),
-      header: (range) => [`# Changed files in ${slug(call.repo)}#${request.id}: ${changes.length}`, range],
+      header: (range) => [`# Changed files in ${slug(call.repo)}#${number}: ${changes.length}`, range],
       line: changeLine,
       footer: () => ["get_change with changeId reads one file's diff."],
-      empty: `${slug(call.repo)}#${request.id} changes no files.`
+      empty: `${slug(call.repo)}#${number} changes no files.`
     })
-    return reply(out.text, { repo: slug(call.repo), number: request.id, total: out.total, shown: out.shown, cursor: out.cursor })
+    return reply(out.text, { repo: slug(call.repo), number, total: out.total, shown: out.shown, cursor: out.cursor })
   })
 })
