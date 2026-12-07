@@ -1,8 +1,7 @@
 /**
- * github: one `github` tool over the gh CLI. This slice lists issues and pull
- * requests through GitHub's GraphQL search, a page at a time: each reply gives
- * the total and an opaque cursor bound to its search, so paging never skips,
- * repeats, or mixes pull requests into issues.
+ * github: one `github` tool over the gh CLI, with one folder per action under
+ * ./actions. Every list replies a page at a time with its total and an opaque
+ * cursor bound to its arguments, so paging never skips or repeats.
  */
 import { defineExtension } from "./effect/manifest.ts"
 import { spec } from "./spec.ts"
