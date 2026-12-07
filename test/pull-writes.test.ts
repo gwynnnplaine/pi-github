@@ -289,6 +289,23 @@ describe("merge_pr", () => {
       assert.include(error.message, `head moved from deadbee to ${SHA}; re-read the PR and review the new commits`)
       assert.deepStrictEqual(writesOf(calls), [])
     }))
+
+  it.effect.each(["", "a1", "a1b2c3", "not-a-sha"])("refuses %j as expectedHeadSha before calling GitHub, since a short prefix matches unread heads", (sha) =>
+    Effect.gen(function*() {
+      const calls: Array<GhCall> = []
+      const error = failureOf(yield* Effect.exit(run({ action: "merge_pr", expectedHeadSha: sha }, ON_PR2, calls)))
+      assert.instanceOf(error, InvalidRequest)
+      assert.include(error.message, "at least 7 hex characters")
+      assert.deepStrictEqual(calls, [])
+    }))
+
+  it.effect("refuses a short expectedHeadSha on approve too", () =>
+    Effect.gen(function*() {
+      const calls: Array<GhCall> = []
+      const error = failureOf(yield* Effect.exit(run({ action: "review_pr", verdict: "approve", expectedHeadSha: "a1" }, ON_PR2, calls)))
+      assert.instanceOf(error, InvalidRequest)
+      assert.deepStrictEqual(calls, [])
+    }))
 })
 
 describe("review_pr", () => {

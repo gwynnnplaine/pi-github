@@ -5,7 +5,7 @@ import * as Schema from "effect/Schema"
 import type { WriteParams } from "../../spec.ts"
 import { defineAction, parsePull, pullNumberOf, reply } from "../../actions/action.ts"
 import { type Field, restSend } from "../../github/gh.ts"
-import { readPull, requireHead } from "../../github/pullWrite.ts"
+import { parseHeadSha, readPull, requireHead } from "../../github/pullWrite.ts"
 import { slug } from "../../github/repo.ts"
 
 type Verdict = "approve" | "request_changes" | "comment"
@@ -50,7 +50,7 @@ const commentFields = (comment: LineComment): ReadonlyArray<Field> => {
 
 export default defineAction<Request, WriteParams>({
   parse: (params) =>
-    Result.flatMap(parsePull(params), ({ id }) => {
+    Result.flatMap(parsePull(params), ({ id }): Result.Result<Request, string> => {
       const { verdict } = params
       if (verdict === undefined) return Result.fail("verdict is required: approve, request_changes or comment.")
       const comments = (params.comments ?? []).map((c): LineComment => ({
@@ -71,7 +71,8 @@ export default defineAction<Request, WriteParams>({
       if (bad !== undefined) {
         return Result.fail(`comment on ${bad.path}: startLine ${bad.startLine} must be below line ${bad.line}; a multi-line comment runs from startLine to line.`)
       }
-      return Result.succeed({ id, verdict, body, comments, expectedHeadSha: params.expectedHeadSha })
+      if (params.expectedHeadSha === undefined) return Result.succeed({ id, verdict, body, comments, expectedHeadSha: undefined })
+      return Result.map(parseHeadSha(params.expectedHeadSha), (expectedHeadSha) => ({ id, verdict, body, comments, expectedHeadSha }))
     }),
   run: Effect.fn("github.review_pr")(function*(request, call) {
     const repo = slug(call.repo)

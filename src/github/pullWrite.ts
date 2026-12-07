@@ -1,5 +1,6 @@
 /** The GitHub calls the PR write actions share: reading a PR to write to, repository merge settings, the head guard, and review requests. */
 import * as Effect from "effect/Effect"
+import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import { InvalidRequest } from "../actions/action.ts"
 import type { AnyActionName } from "../spec.ts"
@@ -68,6 +69,14 @@ export const readRepoSettings = (operation: string, repo: Repo) =>
       defaultMethod: r.allow_merge_commit === true ? "merge" : r.allow_squash_merge === true ? "squash" : r.allow_rebase_merge === true ? "rebase" : "merge"
     }))
   )
+
+const HEAD_SHA = /^[0-9a-f]{7,40}$/i
+
+/** Accepts a head SHA or a prefix of at least 7 hex characters; a shorter prefix would match heads the caller never read. */
+export const parseHeadSha = (raw: string): Result.Result<string, string> =>
+  HEAD_SHA.test(raw.trim())
+    ? Result.succeed(raw.trim())
+    : Result.fail(`expectedHeadSha "${raw}" must be the head SHA github pr_overview printed, at least 7 hex characters.`)
 
 /** Fails unless the PR's head commit starts with what the caller read (`expected`): the guard before merging or approving. */
 export const requireHead = (action: AnyActionName, repo: Repo, pr: WritablePull, expected: string) =>

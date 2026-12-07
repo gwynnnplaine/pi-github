@@ -6,7 +6,7 @@ import { absurd } from "effect/Function"
 import type { WriteParams } from "../../spec.ts"
 import { defineAction, InvalidRequest, parsePull, pullNumberOf, reply } from "../../actions/action.ts"
 import { graphql, restSend } from "../../github/gh.ts"
-import { type MergeMethod, readPull, readRepoSettings, requireHead } from "../../github/pullWrite.ts"
+import { type MergeMethod, parseHeadSha, readPull, readRepoSettings, requireHead } from "../../github/pullWrite.ts"
 import { slug } from "../../github/repo.ts"
 
 interface Request {
@@ -39,7 +39,7 @@ export default defineAction<Request, WriteParams>({
     Result.flatMap(parsePull(params), ({ id }) =>
       params.expectedHeadSha === undefined
         ? Result.fail("expectedHeadSha is required: read the PR with github pr_overview and pass the head SHA it prints, so a PR that moved is not merged unseen.")
-        : Result.succeed({ id, expectedHeadSha: params.expectedHeadSha, method: params.method, isAuto: params.auto ?? false })),
+        : Result.map(parseHeadSha(params.expectedHeadSha), (expectedHeadSha) => ({ id, expectedHeadSha, method: params.method, isAuto: params.auto ?? false }))),
   run: Effect.fn("github.merge_pr")(function*(request, call) {
     const repo = slug(call.repo)
     const number = yield* pullNumberOf(call, request.id)
