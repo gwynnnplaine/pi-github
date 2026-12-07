@@ -17,6 +17,8 @@
 - **Infers the repo** from `git remote origin`, so neither you nor the agent fusses with `owner`/`repo`.
 - **Pages properly**: full pages, a total, and a cursor that never skips or repeats.
 - **Handles pictures** — lists and downloads image attachments from issues and PRs.
+- **Knows your branch**: PR actions default to the current branch's open PR.
+- **Writes safely** through a separate `github_write` tool: merge and approve refuse if the PR moved since you read it.
 
 Just tell Pi `review #1234` and it works.
 
@@ -53,7 +55,9 @@ Pass `owner`/`repo` to target another repo; omit them to use the current one.
 
 ## Actions
 
-One tool, `github`, with an `action`.
+Two tools: `github` reads, `github_write` changes things. Each takes an `action`. Keeping writes in their own tool lets you allow `github` freely and gate `github_write`.
+
+### `github` (read)
 
 | Action | Does | Scope |
 |--------|------|-------|
@@ -62,19 +66,36 @@ One tool, `github`, with an `action`.
 | `list_images` | Images in a thread, numbered | thread |
 | `download_image` | Save one image by `imageId` and show it | thread |
 | `list_issues` | Issues (never PRs). `state`, `query` with GitHub search qualifiers | repo |
-| `list_prs` | PRs with draft and review state. `state`, `query` | repo |
-| `pr_overview` | State, branches, latest review per reviewer, checks, largest files. Toggle with `includeFiles`/`includeReviews`/`includeChecks` | PR |
+| `list_prs` | PRs with draft and review state. `state`, `query`, `involvement` (`reviewing`, `authored`) | repo |
+| `pr_overview` | State, mergeability, commits behind the base, auto-merge, unresolved threads, the full head SHA, latest review per reviewer, checks, largest files. Toggle with `includeFiles`/`includeReviews`/`includeChecks` | PR |
 | `list_changes` | Changed files, numbered | PR |
 | `get_change` | One file's diff by `changeId` | PR |
 | `list_pr_commits` | Commits, oldest first | PR |
 | `get_pr_commit` | One commit's message and diffs by `commitSha` (or prefix) | PR |
-| `list_review_comments` | Diff comments by file and thread. Filters: `author`, `path`, `since`, `until` | PR |
+| `list_review_comments` | Review threads with their ids, resolved and outdated marks. Filters: `threadState`, `author`, `path`, `since`, `until` | PR |
 | `list_pr_checks` | Check runs, failures first | PR |
+| `get_check_log` | The end of each failing check's log (GitHub Actions). `check`, `tailLines` | PR |
 | `read_file` | Numbered lines. `startLine`, `endLine`, `ref` | repo |
 | `list_directory` | Directory entries. `path`, `ref` | repo |
 | `glob_files` | Paths matching `filePattern` (`src/**/*.ts`, `**/*.{md,mdx}`). `ref` | repo |
 | `search_code` | GitHub code search with matching fragments. `query`, `path` | repo |
 | `search_commits` | Commit search. `query`, `author`, `since`, `until` | repo |
+
+### `github_write`
+
+| Action | Does |
+|--------|------|
+| `create_pr` | Open a PR from `head` (default: the current branch, already pushed) into `base`, with `title`, `body`, `draft`, `addLabels`, `reviewers`. Returns the open PR if there is one |
+| `update_pr` | `title`, `body`, `state` (close/reopen), `ready` (or back to draft), `addLabels`, `removeLabels`, `reviewers` |
+| `merge_pr` | Merge with `method`, or `auto` to merge once checks pass. Needs `expectedHeadSha` |
+| `review_pr` | `verdict` (approve, request_changes, comment), `body`, line `comments`. Approving needs `expectedHeadSha` |
+| `rerun_checks` | Re-run the failing checks, or one named `check` |
+| `comment` | Comment on an issue, PR or discussion |
+| `reply_thread` | Reply to a review thread by `threadId`, and/or `resolved` to resolve or reopen it |
+| `create_issue` | `title`, `body`, `addLabels`, `assignees` |
+| `update_issue` | `title`, `body`, `state`, `addLabels`, `removeLabels`, `assignees` |
+
+`expectedHeadSha` is the head SHA `pr_overview` printed. If someone pushed since, merge and approve refuse and name the new SHA, so nothing is approved or merged unread. A failed write says whether GitHub refused it (nothing changed) or the outcome is unknown (read it back before retrying); a write with several steps says which ones were applied.
 
 ## Paging
 
@@ -83,7 +104,7 @@ Every list returns exactly `perPage` items (default 20, max 100) until the last 
 ## Params
 
 - `owner`, `repo`: optional; read from `git remote origin` (in a fork, the fork).
-- `id`: issue, PR or discussion number. `entity` (`issue | pr | discussion`) is detected when left out.
+- `id`: issue, PR or discussion number. `entity` (`issue | pr | discussion`) is detected when left out. PR actions default to the current branch's open PR.
 - `perPage`, `cursor`: paging for every list.
 
 Errors name the action, the repository and what to do next: a PR-only action on an issue points at `format`, a missing image or change lists the ids that exist, and a `gh` failure shows gh's own message.
