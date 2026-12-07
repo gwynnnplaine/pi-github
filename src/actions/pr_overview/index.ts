@@ -1,17 +1,18 @@
 /** pr_overview: a PR's state, branches, latest review per reviewer, checks by outcome and its largest files. */
 import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
-import { type Check, fetchChecks, fetchPull, fetchReviewStates, OUTCOME_ORDER } from "../../github/pull.ts"
+import { type Check, fetchBehindBy, fetchChecks, fetchMergeState, fetchPull, fetchReviewStates, type MergeState, OUTCOME_ORDER } from "../../github/pull.ts"
 import { Reads } from "../../github/reads.ts"
 import { slug } from "../../github/repo.ts"
-import { defineAction, parseTarget, reply, requirePull, type Target, who } from "../action.ts"
+import { defineAction, parsePull, pullNumberOf, reply, who } from "../action.ts"
 
 /** The overview lists this many files, largest first; list_changes has them all. */
 const FILES_SHOWN = 20
 
 export type Section = "files" | "reviews" | "checks"
 
-interface OverviewRequest extends Target {
+interface OverviewRequest {
+  readonly id: number | undefined
   readonly sections: ReadonlySet<Section>
 }
 
@@ -24,9 +25,21 @@ export const checkSummary = (checks: ReadonlyArray<Check>): ReadonlyArray<string
   return [`- ${counts.join(", ")}`, ...failed]
 }
 
+/** The merge-readiness lines of the overview: mergeability, distance behind the base, auto-merge, unresolved threads. */
+export const stateLines = (merge: MergeState | undefined, behindBy: number | undefined): ReadonlyArray<string> => {
+  const behind = behindBy === undefined ? "unknown" : String(behindBy)
+  if (merge === undefined) return [`- mergeable: unknown · behind base: ${behind} · auto-merge: unknown · unresolved review threads: unknown`]
+  const autoMerge = merge.autoMergeMethod === undefined ? "off" : `on (${merge.autoMergeMethod.toLowerCase()})`
+  const unresolved = `${merge.isThreadCountPartial ? "at least " : ""}${merge.unresolvedThreads}`
+  return [
+    `- mergeable: ${merge.mergeable.toLowerCase()} (${merge.mergeStateStatus.toLowerCase()}) · behind base: ${behind}`,
+    `- auto-merge: ${autoMerge} · unresolved review threads: ${unresolved}`
+  ]
+}
+
 export default defineAction<OverviewRequest>({
   parse: (params) =>
-    Result.map(parseTarget(params), (target) => ({
+    Result.map(parsePull(params), (target) => ({
       ...target,
       sections: new Set<Section>([
         ...(params.includeFiles === false ? [] : ["files" as const]),
@@ -35,20 +48,24 @@ export default defineAction<OverviewRequest>({
       ])
     })),
   run: Effect.fn("github.pr_overview")(function*(request, call) {
-    yield* requirePull(call, request)
-    const pr = yield* fetchPull(call.action, call.repo, request.id)
+    const number = yield* pullNumberOf(call, request.id)
+    const pr = yield* fetchPull(call.action, call.repo, number)
     const reads = yield* Reads
-    const [reviews, checks, changes] = yield* Effect.all([
-      request.sections.has("reviews") ? Effect.map(fetchReviewStates(call.action, call.repo, request.id), (m) => [...m.entries()]) : Effect.succeed(undefined),
+    const [merge, behindBy, reviews, checks, changes] = yield* Effect.all([
+      fetchMergeState(call.action, call.repo, number),
+      Effect.map(Effect.result(fetchBehindBy(call.action, call.repo, pr)), (r) => (Result.isFailure(r) ? undefined : r.success)),
+      request.sections.has("reviews") ? Effect.map(fetchReviewStates(call.action, call.repo, number), (m) => [...m.entries()]) : Effect.succeed(undefined),
       request.sections.has("checks") ? fetchChecks(call.action, call.repo, pr.headSha) : Effect.succeed(undefined),
-      request.sections.has("files") ? reads.changes(call.repo, request.id) : Effect.succeed(undefined)
-    ], { concurrency: 3 })
+      request.sections.has("files") ? reads.changes(call.repo, number) : Effect.succeed(undefined)
+    ], { concurrency: 5 })
     const lines = [
       `# ${slug(call.repo)}#${pr.number}: ${pr.title}`,
       "",
       `- ${pr.state}${pr.isDraft ? ", draft" : ""} · by ${who(pr.author)} · ${pr.url}`,
-      `- ${pr.headRef} → ${pr.baseRef} at ${pr.headSha.slice(0, 7)}`,
-      `- ${pr.changedFiles} files, +${pr.additions} −${pr.deletions}`
+      `- ${pr.headRef} → ${pr.baseRef} at ${pr.headSha}`,
+      `- Head SHA ${pr.headSha} is the expectedHeadSha for github_write merge_pr and review_pr approve.`,
+      `- ${pr.changedFiles} files, +${pr.additions} −${pr.deletions}`,
+      ...stateLines(merge, behindBy)
     ]
     if (reviews !== undefined) {
       lines.push("", "## Reviews (latest per reviewer)")
@@ -61,6 +78,18 @@ export default defineAction<OverviewRequest>({
       lines.push(...largest.map((c) => `- change #${c.id}: ${c.filename} (${c.status}, +${c.additions} −${c.deletions})`))
       lines.push("", "get_change with changeId reads one file's diff; list_changes lists them all.")
     }
-    return reply(lines.join("\n"), { repo: slug(call.repo), number: pr.number, state: pr.state, headSha: pr.headSha })
+    return reply(lines.join("\n"), { repo: slug(call.repo),
+      number: pr.number,
+      state: pr.state,
+      headSha: pr.headSha,
+      expectedHeadSha: pr.headSha,
+      mergeable: merge?.mergeable ?? null,
+      mergeStateStatus: merge?.mergeStateStatus ?? null,
+      behindBy: behindBy ?? null,
+      isAutoMergeOn: merge === undefined ? null : merge.autoMergeMethod !== undefined,
+      autoMergeMethod: merge?.autoMergeMethod ?? null,
+      unresolvedThreads: merge?.unresolvedThreads ?? null,
+      isUnresolvedThreadsLowerBound: merge?.isThreadCountPartial ?? null
+    })
   })
 })

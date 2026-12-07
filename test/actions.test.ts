@@ -138,9 +138,9 @@ describe("list_issues", () => {
 
   it("searches the repository's issues, newest first", () => {
     assert.strictEqual(
-      searchOf({ of: "Issue", state: "open", query: "label:bug", perPage: 20 }, REPO),
+      searchOf({ of: "Issue", state: "open", involvement: "all", query: "label:bug", perPage: 20 }, REPO),
       "repo:o/r is:issue is:open sort:updated-desc label:bug"
     )
-    assert.strictEqual(searchOf({ of: "PullRequest", state: "all", query: undefined, perPage: 20 }, REPO), "repo:o/r is:pr sort:updated-desc")
+    assert.strictEqual(searchOf({ of: "PullRequest", state: "all", involvement: "all", query: undefined, perPage: 20 }, REPO), "repo:o/r is:pr sort:updated-desc")
   })
 })

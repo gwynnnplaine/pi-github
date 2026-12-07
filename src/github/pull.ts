@@ -1,7 +1,7 @@
 /** Pull request reads: the PR itself, its files, commits, check runs and reviews. */
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
-import { restAll, restAllPages, restGet } from "./gh.ts"
+import { Gh, graphql, restAll, restAllPages, restGet } from "./gh.ts"
 import type { Repo } from "./repo.ts"
 
 const base = (repo: Repo) => `/repos/${repo.owner}/${repo.name}`
@@ -14,7 +14,11 @@ const PullJson = Schema.Struct({
   merged: Schema.optional(Schema.Boolean),
   user: Schema.NullOr(Schema.Struct({ login: Schema.String })),
   html_url: Schema.String,
-  head: Schema.Struct({ ref: Schema.String, sha: Schema.String }),
+  head: Schema.Struct({
+    ref: Schema.String,
+    sha: Schema.String,
+    repo: Schema.optional(Schema.NullOr(Schema.Struct({ owner: Schema.Struct({ login: Schema.String }) })))
+  }),
   base: Schema.Struct({ ref: Schema.String }),
   additions: Schema.optional(Schema.Int),
   deletions: Schema.optional(Schema.Int),
@@ -32,6 +36,8 @@ export interface Pull {
   readonly url: string
   readonly headRef: string
   readonly headSha: string
+  /** The head repository's owner; `undefined` when the fork was deleted. */
+  readonly headOwner: string | undefined
   readonly baseRef: string
   readonly additions: number
   readonly deletions: number
@@ -49,6 +55,7 @@ export const fetchPull = (operation: string, repo: Repo, number: number) =>
       url: pr.html_url,
       headRef: pr.head.ref,
       headSha: pr.head.sha,
+      headOwner: pr.head.repo?.owner.login,
       baseRef: pr.base.ref,
       additions: pr.additions ?? 0,
       deletions: pr.deletions ?? 0,
@@ -242,4 +249,72 @@ export const fetchReviewComments = (operation: string, repo: Repo, number: numbe
         replyTo: c.in_reply_to_id
       }))
     )
+  )
+
+/** The plain text of a GitHub Actions job's log; `gh api` follows GitHub's redirect to it. */
+export const fetchJobLog = (operation: string, repo: Repo, jobId: number) =>
+  Effect.flatMap(Gh, (gh) => gh.run(operation, ["api", `${base(repo)}/actions/jobs/${jobId}/logs`]))
+
+const MergeStateJson = Schema.Struct({
+  data: Schema.Struct({
+    repository: Schema.NullOr(Schema.Struct({
+      pullRequest: Schema.NullOr(Schema.Struct({
+        mergeable: Schema.String,
+        mergeStateStatus: Schema.String,
+        autoMergeRequest: Schema.NullOr(Schema.Struct({ enabledAt: Schema.NullOr(Schema.String), mergeMethod: Schema.String })),
+        reviewThreads: Schema.Struct({ totalCount: Schema.Int, nodes: Schema.Array(Schema.Struct({ isResolved: Schema.Boolean })) })
+      }))
+    }))
+  })
+})
+
+const MERGE_STATE_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      mergeable
+      mergeStateStatus
+      autoMergeRequest { enabledAt mergeMethod }
+      reviewThreads(first: 100) { totalCount nodes { isResolved } }
+    }
+  }
+}`
+
+/** Whether and how a PR can merge, as GraphQL reports it. */
+export interface MergeState {
+  /** MERGEABLE, CONFLICTING or UNKNOWN (GitHub is still computing). */
+  readonly mergeable: string
+  /** BEHIND, BLOCKED, CLEAN, DIRTY, DRAFT, HAS_HOOKS, UNKNOWN or UNSTABLE. */
+  readonly mergeStateStatus: string
+  /** The merge method auto-merge will use; `undefined` when auto-merge is off. */
+  readonly autoMergeMethod: string | undefined
+  /** Unresolved threads among the first 100. */
+  readonly unresolvedThreads: number
+  /** True when the PR has more than 100 threads, so `unresolvedThreads` is a lower bound. */
+  readonly isThreadCountPartial: boolean
+}
+
+/** `undefined` when the repository or PR is not there. */
+export const fetchMergeState = (operation: string, repo: Repo, number: number) =>
+  graphql(operation, MERGE_STATE_QUERY, { owner: repo.owner, repo: repo.name, number }, MergeStateJson).pipe(
+    Effect.map((answer): MergeState | undefined => {
+      const pr = answer.data.repository?.pullRequest
+      if (pr === null || pr === undefined) return undefined
+      return {
+        mergeable: pr.mergeable,
+        mergeStateStatus: pr.mergeStateStatus,
+        autoMergeMethod: pr.autoMergeRequest?.mergeMethod,
+        unresolvedThreads: pr.reviewThreads.nodes.filter((t) => !t.isResolved).length,
+        isThreadCountPartial: pr.reviewThreads.totalCount > pr.reviewThreads.nodes.length
+      }
+    })
+  )
+
+const CompareJson = Schema.Struct({ behind_by: Schema.Int })
+
+const refPath = (ref: string): string => encodeURIComponent(ref).replaceAll("%2F", "/")
+
+/** How many commits the PR's head is behind its base; fails like any read, so callers may degrade it. */
+export const fetchBehindBy = (operation: string, repo: Repo, pr: Pick<Pull, "baseRef" | "headRef" | "headOwner">) =>
+  restGet(operation, `${base(repo)}/compare/${refPath(pr.baseRef)}...${encodeURIComponent(pr.headOwner ?? repo.owner)}:${refPath(pr.headRef)}`, CompareJson).pipe(
+    Effect.map((compare) => compare.behind_by)
   )

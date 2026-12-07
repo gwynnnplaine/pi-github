@@ -1,0 +1,361 @@
+import { assert, describe, it } from "@effect/vitest"
+import * as Effect from "effect/Effect"
+import * as Schema from "effect/Schema"
+import * as Layer from "effect/Layer"
+import { InvalidRequest, NotFound } from "../src/actions/action.ts"
+import { clipTail, sharesOf, tailOf } from "../src/actions/get_check_log/index.ts"
+import { ACTIONS } from "../src/actions/registry.ts"
+import { DownloadFailed, Downloads } from "../src/github/download.ts"
+import { Gh, GhFailed } from "../src/github/gh.ts"
+import { Reads } from "../src/github/reads.ts"
+import { Git, Repos } from "../src/github/repo.ts"
+import type { GithubParams } from "../src/spec.ts"
+import { BASE, Dynamic, fakeGh, fakeGit, fieldsOf, failureOf, type GhCall, REPO, type Routes, runRead, textOf } from "./harness.ts"
+
+const SHA = "0123456789abcdef0123456789abcdef01234567"
+
+const pull = (extra: Record<string, unknown> = {}) => ({
+  number: 2,
+  title: "Add things",
+  state: "open",
+  user: { login: "alice" },
+  html_url: "https://github.com/o/r/pull/2",
+  head: { ref: "feature", sha: SHA, repo: { owner: { login: "o" } } },
+  base: { ref: "main" },
+  additions: 3,
+  deletions: 1,
+  changed_files: 1,
+  ...extra
+})
+
+const BRANCH_LOOKUP = "/repos/o/r/pulls?state=open&head=o%3Afeature"
+
+const mergeState = (extra: Record<string, unknown> = {}, threads: ReadonlyArray<boolean> = [], totalCount = threads.length) => ({
+  data: {
+    repository: {
+      pullRequest: {
+        mergeable: "MERGEABLE",
+        mergeStateStatus: "BLOCKED",
+        autoMergeRequest: null,
+        reviewThreads: { totalCount, nodes: threads.map((isResolved) => ({ isResolved })) },
+        ...extra
+      }
+    }
+  }
+})
+
+const base: Routes = {
+  [`${BASE}/issues/2`]: { title: "Add things", state: "open", html_url: "https://github.com/o/r/pull/2", user: { login: "alice" }, created_at: "2026-01-01T00:00:00Z", pull_request: {} },
+  [`${BASE}/pulls/2`]: pull(),
+  [`${BASE}/pulls/2/files`]: [{ filename: "a.ts", status: "modified", additions: 3, deletions: 1 }],
+  [`${BASE}/pulls/2/reviews`]: [],
+  [`${BASE}/commits/${SHA}/check-runs`]: { check_runs: [] },
+  [`${BASE}/compare/main...o:feature`]: { behind_by: 4 },
+  graphql: mergeState({}, [true, false, false])
+}
+
+const run = (params: GithubParams, routes: Routes = base, calls: Array<GhCall> = []) => runRead(params, { routes: { ...base, ...routes }, calls })
+
+describe("the PR id is optional", () => {
+  it.effect("reads the current branch's open PR", () =>
+    Effect.gen(function*() {
+      const calls: Array<GhCall> = []
+      const out = textOf(yield* run({ action: "list_pr_commits" }, { [BRANCH_LOOKUP]: [{ number: 2 }], [`${BASE}/pulls/2/commits`]: [] }, calls))
+      assert.include(out, "o/r#2")
+      assert.isTrue(calls.some((c) => c.args.includes(`${BASE}/pulls/2/commits?per_page=100`)))
+    }))
+
+  it.effect("names the branch when it has no open PR", () =>
+    Effect.gen(function*() {
+      const error = failureOf(yield* Effect.exit(run({ action: "list_changes" }, { [BRANCH_LOOKUP]: [] })))
+      assert.instanceOf(error, NotFound)
+      assert.include(error.message, "o:feature")
+    }))
+
+  it.effect.each(["pr_overview", "list_changes", "list_pr_commits", "list_review_comments", "list_pr_checks", "get_check_log"] as const)(
+    "%s falls back to the branch",
+    (action) =>
+      Effect.gen(function*() {
+        const error = failureOf(yield* Effect.exit(run({ action }, { [BRANCH_LOOKUP]: [] })))
+        assert.instanceOf(error, NotFound)
+      })
+  )
+})
+
+describe("pr_overview state", () => {
+  it.effect("prints mergeability, distance behind, auto-merge, unresolved threads and the full head SHA", () =>
+    Effect.gen(function*() {
+      const reply = yield* run({ action: "pr_overview", id: 2 })
+      const out = textOf(reply)
+      assert.include(out, `feature → main at ${SHA}`)
+      assert.include(out, "expectedHeadSha for github_write merge_pr")
+      assert.include(out, "mergeable: mergeable (blocked) · behind base: 4")
+      assert.include(out, "auto-merge: off · unresolved review threads: 2")
+      assert.deepStrictEqual(
+        [reply.details?.["expectedHeadSha"], reply.details?.["behindBy"], reply.details?.["unresolvedThreads"], reply.details?.["isAutoMergeOn"]],
+        [SHA, 4, 2, false]
+      )
+    }))
+
+  it.effect("says unknown when the compare read fails, and still answers", () =>
+    Effect.gen(function*() {
+      const failed = new GhFailed({ operation: "pr_overview", code: 1, stderr: "HTTP 500", isKilled: false })
+      const out = textOf(yield* run({ action: "pr_overview", id: 2 }, { [`${BASE}/compare/main...o:feature`]: failed }))
+      assert.include(out, "behind base: unknown")
+      assert.include(out, "mergeable: mergeable")
+    }))
+
+  it.effect("says at least N past 100 threads, and shows auto-merge", () =>
+    Effect.gen(function*() {
+      const graphql = mergeState({ autoMergeRequest: { enabledAt: "2026-01-01T00:00:00Z", mergeMethod: "SQUASH" } }, [false, false], 130)
+      const out = textOf(yield* run({ action: "pr_overview", id: 2 }, { graphql }))
+      assert.include(out, "auto-merge: on (squash)")
+      assert.include(out, "unresolved review threads: at least 2")
+    }))
+
+  it.effect("compares against the fork's owner", () =>
+    Effect.gen(function*() {
+      const routes = {
+        [`${BASE}/pulls/2`]: pull({ head: { ref: "fix/x", sha: SHA, repo: { owner: { login: "fork" } } } }),
+        [`${BASE}/compare/main...fork:fix/x`]: { behind_by: 0 }
+      }
+      assert.include(textOf(yield* run({ action: "pr_overview", id: 2 }, routes)), "behind base: 0")
+    }))
+})
+
+interface ThreadSpec {
+  readonly id: string
+  readonly path: string
+  readonly line: number | null
+  readonly isResolved: boolean
+  readonly isOutdated: boolean
+  readonly comments: ReadonlyArray<{ readonly author: string | null; readonly body: string; readonly createdAt: string }>
+}
+
+const thread = (id: string, extra: Partial<ThreadSpec> = {}): ThreadSpec => ({
+  id,
+  path: "src/a.ts",
+  line: 7,
+  isResolved: false,
+  isOutdated: false,
+  comments: [{ author: "bob", body: `body of ${id}`, createdAt: "2026-02-01T00:00:00Z" }],
+  ...extra
+})
+
+/** GraphQL answering `threads` two at a time, by the `after` cursor the query sent. */
+const threadsRoute = (threads: ReadonlyArray<ThreadSpec>, size = 2) =>
+  new Dynamic((args) => {
+    const after = fieldsOf(args).find(([name]) => name === "after")?.[1]
+    const from = after === undefined ? 0 : Number(after)
+    const nodes = threads.slice(from, from + size).map((t) => ({
+      ...t,
+      comments: { totalCount: t.comments.length, nodes: t.comments.map((c) => ({ ...c, author: c.author === null ? null : { login: c.author }, url: `https://github.com/o/r/pull/2#${t.id}` })) }
+    }))
+    const hasNextPage = from + size < threads.length
+    return { data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage, endCursor: hasNextPage ? String(from + size) : null }, nodes } } } } }
+  })
+
+const THREADS = [
+  thread("T1"),
+  thread("T2", { isResolved: true, path: "src/b.ts", comments: [{ author: "carol", body: "fixed", createdAt: "2026-03-01T00:00:00Z" }] }),
+  thread("T3", { isOutdated: true, line: null, comments: [{ author: "bob", body: "old", createdAt: "2026-01-01T00:00:00Z" }, { author: null, body: "ghost reply", createdAt: "2026-01-02T00:00:00Z" }] })
+]
+
+const list = (extra: Partial<GithubParams> = {}) => Effect.map(run({ action: "list_review_comments", id: 2, ...extra }, { graphql: threadsRoute(THREADS) }), textOf)
+
+describe("list_review_comments", () => {
+  it.effect("pages through every thread and prints ids, places and marks", () =>
+    Effect.gen(function*() {
+      const out = yield* list()
+      assert.include(out, "# Review threads in o/r#2: 3")
+      assert.include(out, "### src/a.ts:7 · unresolved · threadId T1")
+      assert.include(out, "### src/b.ts:7 · resolved · threadId T2")
+      assert.include(out, "### src/a.ts · unresolved, outdated · threadId T3")
+      assert.include(out, "@ghost")
+      assert.include(out, "github_write reply_thread")
+    }))
+
+  it.effect("keeps only unresolved or resolved threads", () =>
+    Effect.gen(function*() {
+      const unresolved = yield* list({ threadState: "unresolved" })
+      assert.notInclude(unresolved, "T2")
+      assert.include(unresolved, "T3")
+      const resolved = yield* list({ threadState: "resolved" })
+      assert.include(resolved, "threadId T2")
+      assert.notInclude(resolved, "threadId T1")
+    }))
+
+  it.effect("keeps threads with a comment by the author, whole", () =>
+    Effect.gen(function*() {
+      const out = yield* list({ author: "@CAROL" })
+      assert.include(out, "threadId T2")
+      assert.notInclude(out, "threadId T1")
+      const bob = yield* list({ author: "bob" })
+      assert.include(bob, "ghost reply")
+      assert.include(bob, "filtered from 3")
+    }))
+
+  it.effect("filters by path and by comment time", () =>
+    Effect.gen(function*() {
+      const byPath = yield* list({ path: "/src/b.ts" })
+      assert.include(byPath, "threadId T2")
+      assert.notInclude(byPath, "threadId T1")
+      const byTime = yield* list({ since: "2026-02-15", until: "2026-12-31" })
+      assert.include(byTime, "threadId T2")
+      assert.notInclude(byTime, "threadId T3")
+    }))
+
+  it.effect("pages with a cursor bound to the filters", () =>
+    Effect.gen(function*() {
+      const routes = { graphql: threadsRoute(THREADS) }
+      const first = textOf(yield* run({ action: "list_review_comments", id: 2, perPage: 2 }, routes))
+      assert.include(first, "threadId T1")
+      assert.notInclude(first, "threadId T3")
+      const cursor = /cursor "([^"]+)"/.exec(first)?.[1]
+      assert.isString(cursor)
+      const second = textOf(yield* run({ action: "list_review_comments", id: 2, perPage: 2, ...(cursor === undefined ? {} : { cursor }) }, routes))
+      assert.include(second, "threadId T3")
+      assert.include(second, "Last page.")
+      const other = failureOf(yield* Effect.exit(run({ action: "list_review_comments", id: 2, perPage: 2, threadState: "resolved", ...(cursor === undefined ? {} : { cursor }) }, routes)))
+      assert.instanceOf(other, InvalidRequest)
+    }))
+
+  it.effect("says when there are none", () =>
+    Effect.gen(function*() {
+      const out = textOf(yield* run({ action: "list_review_comments", id: 2 }, { graphql: threadsRoute([]) }))
+      assert.include(out, "has no review threads")
+    }))
+})
+
+const checkRun = (id: number, name: string, conclusion: string | null, app = "github-actions") => ({
+  id,
+  app: { slug: app },
+  name,
+  status: conclusion === null ? "in_progress" : "completed",
+  conclusion,
+  html_url: `https://github.com/o/r/actions/runs/1/job/${id}`,
+  started_at: null,
+  completed_at: null
+})
+
+const RUNS = [checkRun(11, "build", "failure"), checkRun(12, "lint", "success"), checkRun(13, "Vercel", "failure", "vercel"), checkRun(14, "test", "failure")]
+
+const stamped = (lines: ReadonlyArray<string>) => lines.map((l, i) => `2026-04-01T10:00:${String(i % 60).padStart(2, "0")}.1234567Z ${l}`).join("\n")
+
+/** `run` with raw-text routes for job logs: the table fake answers JSON only. */
+const runWithLogs = (params: GithubParams, logs: Readonly<Record<number, string | GhFailed>>, runs: ReadonlyArray<unknown> = RUNS) => {
+  const routes: Routes = { ...base, [`${BASE}/commits/${SHA}/check-runs`]: { check_runs: runs } }
+  const json = fakeGh(routes, [])
+  const gh = Gh.of({
+    run: (operation, args, effect) => {
+      const found = /\/actions\/jobs\/(\d+)\/logs$/.exec(args.at(-1) ?? "")
+      if (found === null) return json.run(operation, args, effect)
+      const log = logs[Number(found[1])]
+      if (log === undefined) return Effect.fail(new GhFailed({ operation, code: 1, stderr: "gh: Not Found (HTTP 404)", isKilled: false }))
+      return log instanceof GhFailed ? Effect.fail(log) : Effect.succeed(log)
+    }
+  })
+  const downloads = Downloads.of({ fetch: (url) => Effect.fail(new DownloadFailed({ url, reason: "offline" })), save: () => Effect.void, token: Effect.succeed(undefined) })
+  const layer = Layer.mergeAll(
+    Reads.layer.pipe(Layer.provideMerge(Layer.succeed(Gh, gh))),
+    Repos.layer.pipe(Layer.provideMerge(Layer.succeed(Git, fakeGit("feature")))),
+    Layer.succeed(Downloads, downloads)
+  )
+  return ACTIONS[params.action]({ action: params.action, params, repo: REPO, cwd: "/work" }).pipe(Effect.provide(layer))
+}
+
+describe("get_check_log", () => {
+  it.effect("tails the failing GitHub Actions checks, strips timestamps, and prints the URL for other apps", () =>
+    Effect.gen(function*() {
+      const lines = Array.from({ length: 300 }, (_, i) => `line ${i}`)
+      const reply = yield* runWithLogs({ action: "get_check_log", id: 2, tailLines: 3 }, { 11: stamped(lines), 14: stamped(["only"]) })
+      const out = textOf(reply)
+      assert.include(out, "line 297\nline 298\nline 299")
+      assert.notInclude(out, "line 296")
+      assert.notInclude(out, "2026-04-01")
+      assert.include(out, "## build (failure)")
+      assert.include(out, "## test (failure)")
+      assert.notInclude(out, "## lint")
+      assert.include(out, "## Vercel (failure) https://github.com/o/r/actions/runs/1/job/13\nNo log from here: it ran in vercel. See https://github.com/o/r/actions/runs/1/job/13")
+    }))
+
+  it.effect("reads the named check, ignoring case, even when it passed", () =>
+    Effect.gen(function*() {
+      const out = textOf(yield* runWithLogs({ action: "get_check_log", id: 2, check: "LINT" }, { 12: stamped(["all good"]) }))
+      assert.include(out, "## lint (success)")
+      assert.include(out, "all good")
+      assert.notInclude(out, "## build")
+    }))
+
+  it.effect("lists the check names when the named one is absent", () =>
+    Effect.gen(function*() {
+      const error = failureOf(yield* Effect.exit(runWithLogs({ action: "get_check_log", id: 2, check: "deploy" }, {})))
+      assert.instanceOf(error, NotFound)
+      assert.include(error.message, "build, test, Vercel")
+    }))
+
+  it.effect("says so, with counts, when nothing failed", () =>
+    Effect.gen(function*() {
+      const out = textOf(yield* runWithLogs({ action: "get_check_log", id: 2 }, {}, [checkRun(12, "lint", "success"), checkRun(15, "slow", null)]))
+      assert.include(out, "No check failed")
+      assert.include(out, "2 checks (1 running, 1 passed)")
+    }))
+
+  it.effect("keeps going when one log is gone", () =>
+    Effect.gen(function*() {
+      const out = textOf(yield* runWithLogs({ action: "get_check_log", id: 2 }, { 14: stamped(["kept"]) }))
+      assert.include(out, "Log unavailable")
+      assert.include(out, "kept")
+    }))
+
+  it.effect("keeps the reply under 45 KB however long the logs are", () =>
+    Effect.gen(function*() {
+      const huge = stamped(Array.from({ length: 2000 }, (_, i) => `${"x".repeat(200)} ${i}`))
+      const out = textOf(yield* runWithLogs({ action: "get_check_log", id: 2, tailLines: 2000 }, { 11: huge, 14: huge }))
+      assert.isAtMost(Buffer.byteLength(out), 45 * 1024)
+      assert.include(out, " 1999")
+    }))
+
+  const Words = Schema.Array(Schema.String.check(Schema.isPattern(/^[a-z ]{0,20}$/)))
+  const Small = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }))
+
+  it.prop("tailOf keeps the last count lines, without timestamps", [Words, Small], ([lines, count]) => {
+    assert.strictEqual(tailOf(stamped(lines), count), lines.slice(-count).join("\n"))
+  })
+
+  it.prop("clipTail fits its budget and keeps the end of the text", [Schema.String, Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 500 }))], ([text, max]) => {
+    const out = clipTail(text, max)
+    if (Buffer.byteLength(text) <= max) {
+      assert.strictEqual(out, text)
+      return
+    }
+    const body = out.slice(out.indexOf("\n") + 1)
+    assert.isAtMost(Buffer.byteLength(body), max)
+    assert.isTrue(text.endsWith(body))
+  })
+
+  it.prop("sharesOf never exceeds the total or a text's size", [Schema.Array(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1000 }))), Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3000 }))], ([sizes, total]) => {
+    const shares = sharesOf(sizes, total)
+    assert.isAtMost(shares.reduce((x, y) => x + y, 0), total)
+    shares.forEach((share, i) => assert.isAtMost(share, sizes[i] ?? 0))
+  })
+})
+
+describe("list_prs involvement", () => {
+  const searchRoute = new Dynamic(() => ({ data: { search: { issueCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } }))
+
+  it.effect.each([["reviewing", "review-requested:@me"], ["authored", "author:@me"], ["all", ""]] as const)("%s", ([involvement, qualifier]) =>
+    Effect.gen(function*() {
+      const calls: Array<GhCall> = []
+      const out = textOf(yield* run({ action: "list_prs", involvement }, { graphql: searchRoute }, calls))
+      assert.strictEqual(out.includes("review-requested:@me"), qualifier === "review-requested:@me")
+      assert.strictEqual(out.includes("author:@me"), qualifier === "author:@me")
+    }))
+
+  it.effect("list_issues rejects it", () =>
+    Effect.gen(function*() {
+      const error = failureOf(yield* Effect.exit(run({ action: "list_issues", involvement: "authored" })))
+      assert.instanceOf(error, InvalidRequest)
+      assert.include(error.message, "list_prs only")
+    }))
+})
