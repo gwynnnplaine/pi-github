@@ -8,6 +8,7 @@
 - `list_review_comments` lists review threads with their ids and resolved/outdated marks; `threadState` filters them.
 - New `get_check_log`: each failing GitHub Actions check's log, ending at its last `##[error]` line, with colour codes and post-job cleanup left out.
 - `list_prs` takes `involvement` (`reviewing`, `authored`).
+- A failed request shows GitHub's own reason (such as "Can not approve your own pull request"), not only the HTTP status.
 - Both tools tell the agent to use them instead of running `gh` directly.
 
 ## [0.4.1] - 2026-12-07

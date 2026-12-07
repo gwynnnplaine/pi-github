@@ -69,6 +69,38 @@ export class UnexpectedResponse extends Data.TaggedError("UnexpectedResponse")<{
   }
 }
 
+const ErrorItem = Schema.Union([
+  Schema.String,
+  Schema.Struct({
+    message: Schema.optional(Schema.String),
+    resource: Schema.optional(Schema.String),
+    field: Schema.optional(Schema.String),
+    code: Schema.optional(Schema.String)
+  })
+])
+
+const ErrorBody = Schema.Struct({ message: Schema.String, errors: Schema.optional(Schema.Array(ErrorItem)) })
+
+const decodeErrorBody = Schema.decodeUnknownResult(Schema.fromJsonString(ErrorBody))
+
+/**
+ * GitHub's own reason from the error body `gh api` prints on stdout when a
+ * request fails (gh's stderr carries only the status line); `undefined` when
+ * stdout is not such a body.
+ */
+export const githubReasonOf = (stdout: string): string | undefined =>
+  Result.match(decodeErrorBody(stdout.trim()), {
+    onFailure: () => undefined,
+    onSuccess: (body) => {
+      const items = (body.errors ?? []).map((item) =>
+        typeof item === "string"
+          ? item
+          : item.message ?? [item.resource, item.field, item.code].filter((part) => part !== undefined).join(" ")
+      ).filter((item) => item !== "")
+      return items.length === 0 ? body.message : items.join("; ")
+    }
+  })
+
 /** The gh CLI. The seam tests replace. */
 export class Gh extends Context.Service<Gh, {
   /** stdout of `gh <args>`; fails on a nonzero exit, a timeout, or an abort. `effect` defaults to read. */
@@ -87,7 +119,9 @@ export class Gh extends Context.Service<Gh, {
           catch: (cause) => new GhFailed({ operation, code: -1, stderr: String(cause), isKilled: false, effect })
         })
         if (result.code !== 0 || result.killed) {
-          return yield* new GhFailed({ operation, code: result.code, stderr: result.stderr, isKilled: result.killed, effect })
+          const reason = githubReasonOf(result.stdout)
+          const stderr = reason === undefined ? result.stderr : `${result.stderr.trim()}: ${reason}`
+          return yield* new GhFailed({ operation, code: result.code, stderr, isKilled: result.killed, effect })
         }
         return result.stdout
       })
