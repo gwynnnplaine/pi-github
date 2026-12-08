@@ -5,8 +5,21 @@ import * as Result from "effect/Result"
 import { fetchPull } from "../../github/pull.ts"
 import { slug } from "../../github/repo.ts"
 import { POLL_MS } from "../../watch/machine.ts"
-import { Watches } from "../../watch/watches.ts"
+import { type KnownWaker, Watches } from "../../watch/watches.ts"
 import { defineAction, InvalidRequest, parsePull, pullNumberOf, reply } from "../action.ts"
+
+const howOf = (waker: KnownWaker): string => {
+  switch (waker) {
+    case "events":
+      return "woken by GitHub events"
+    case "polling":
+      return `polling every ${POLL_MS / 1000} s`
+    case "untried":
+      return `woken by GitHub events when the account has them, else polling every ${POLL_MS / 1000} s`
+    default:
+      return absurd(waker)
+  }
+}
 
 export default defineAction<{ readonly id: number | undefined }>({
   parse: (params) => Result.map(parsePull(params), ({ id }) => ({ id })),
@@ -28,7 +41,7 @@ export default defineAction<{ readonly id: number | undefined }>({
         })
       case "Started":
       case "AlreadyWatching": {
-        const how = started.waker === "events" ? "woken by GitHub events" : `polling every ${POLL_MS / 1000} s`
+        const how = howOf(started.waker)
         const verb = started.kind === "Started" ? "Watching" : "Already watching"
         return reply(`${verb} CI on ${at} in the background (${how}): ${pr.url}\n${rest}`, {
           repo,

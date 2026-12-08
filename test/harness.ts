@@ -84,7 +84,7 @@ const noDownloads = Downloads.of({
 })
 
 /** Watches that start nothing: each start is pushed to `started` and answered with `answer`. */
-export const fakeWatches = (started: Array<unknown> = [], answer: StartResult = { kind: "Started", waker: "events" }): WatchesService["Service"] =>
+export const fakeWatches = (started: Array<unknown> = [], answer: StartResult = { kind: "Started", waker: "untried" }): WatchesService["Service"] =>
   Watches.of({ start: (target) => Effect.sync(() => (started.push(target), answer)), resume: () => Effect.succeed(0) })
 
 export interface World {

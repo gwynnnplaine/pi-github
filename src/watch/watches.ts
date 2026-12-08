@@ -118,10 +118,13 @@ const listen = (target: Target, ms: number) =>
     })
   )
 
+/** What new watches will use: `untried` until gh has answered a first `gh event listen`. */
+export type KnownWaker = Waker | "untried"
+
 /** What starting a watch did. */
 export type StartResult =
-  | { readonly kind: "Started"; readonly waker: Waker }
-  | { readonly kind: "AlreadyWatching"; readonly waker: Waker }
+  | { readonly kind: "Started"; readonly waker: KnownWaker }
+  | { readonly kind: "AlreadyWatching"; readonly waker: KnownWaker }
   /** MAX_WATCHES are running; `watching` names them. */
   | { readonly kind: "Full"; readonly watching: ReadonlyArray<string> }
 
@@ -134,14 +137,14 @@ export class Watches extends Context.Service<Watches, {
   /** New watches listen for events until gh answers that the account has none; then every watch polls. */
   static readonly make = Effect.gen(function*() {
     const fibers = yield* FiberMap.make<string>()
-    const waker = yield* Ref.make<Waker>("events")
+    const waker = yield* Ref.make<KnownWaker>("untried")
     const gh = yield* Gh
     const sink = yield* WatchSink
 
     const watch = Effect.fn("github.watch")(function*(target: Target, startedAt: number) {
       yield* Effect.annotateCurrentSpan({ "github.watch": keyOf(target) })
       let state: WatchState = initialState(startedAt)
-      let current = yield* Ref.get(waker)
+      let current: Waker = (yield* Ref.get(waker)) === "polling" ? "polling" : "events"
       let fallback: string | undefined
       let reads = 0
       for (;;) {
@@ -168,6 +171,7 @@ export class Watches extends Context.Service<Watches, {
           continue
         }
         const woke = yield* listen(target, wait.ms)
+        if (woke.kind !== "Unavailable") yield* Ref.update(waker, (known) => (known === "untried" ? "events" : known))
         if (woke.kind === "Unavailable") {
           current = "polling"
           fallback = woke.reason

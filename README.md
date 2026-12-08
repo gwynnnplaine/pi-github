@@ -75,6 +75,7 @@ Two tools: `github` reads, `github_write` changes things. Each takes an `action`
 | `list_review_comments` | Review threads with their ids, resolved and outdated marks. Filters: `threadState`, `author`, `path`, `since`, `until` | PR |
 | `list_pr_checks` | Check runs, failures first | PR |
 | `get_check_log` | Each failing check's log (GitHub Actions), up to its last error line, without colour codes or post-job cleanup. `check`, `tailLines` | PR |
+| `watch_checks` | Watches CI in the background and returns at once; when no check is running, a message wakes the agent with the verdict and each failed log. See [Watching CI](#watching-ci) | PR |
 | `read_file` | Numbered lines. `startLine`, `endLine`, `ref` | repo |
 | `list_directory` | Directory entries. `path`, `ref` | repo |
 | `glob_files` | Paths matching `filePattern` (`src/**/*.ts`, `**/*.{md,mdx}`). `ref` | repo |
@@ -96,6 +97,16 @@ Two tools: `github` reads, `github_write` changes things. Each takes an `action`
 | `update_issue` | `title`, `body`, `state`, `addLabels`, `removeLabels`, `assignees` |
 
 `expectedHeadSha` is the head SHA `pr_overview` printed. If someone pushed since, merge and approve refuse and name the new SHA, so nothing is approved or merged unread. A failed write says whether GitHub refused it (nothing changed) or the outcome is unknown (read it back before retrying); a write with several steps that stops part-way is a tool error listing what was applied, what failed and what was not tried, so only the missing part is retried.
+
+
+## Watching CI
+
+`github watch_checks` starts a background watch of a PR's checks and returns at once, so the agent can keep working or end its turn. When no check is running, a message reports the verdict (passed, failed, no checks started, timed out, or the PR was merged or closed) and starts a turn, with each failed GitHub Actions log.
+
+- **Woken by GitHub events when the account has them.** The watch listens with `gh event listen` (gh 2.105 or later, Event Streams preview) for check suites, pushes and the PR closing, and reads the checks after each event. Accounts without Event Streams get `HTTP 403`; every watch then polls every 30 s, backing off when reads fail. Either way the verdict comes from reading the checks, never from an event.
+- **After a push,** "no checks" counts only once 3 minutes have passed on that head, since GitHub registers checks a moment late. A watch stops after 60 minutes, naming the checks still running.
+- **At most 5 watches run at once.** They stop when Pi exits and resume when the session is reopened.
+- **Bash commands that wait on CI in the foreground** (`gh pr checks --watch`, `gh run watch`, `gh event listen`) are blocked with a pointer to `watch_checks`.
 
 ## Paging
 

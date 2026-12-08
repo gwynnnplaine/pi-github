@@ -93,10 +93,11 @@ describe("Watches", () => {
       yield* Effect.gen(function*() {
         const watches = yield* Watches
         const started = yield* watches.start(TARGET)
-        assert.deepStrictEqual(started, { kind: "Started", waker: "events" })
+        assert.deepStrictEqual(started, { kind: "Started", waker: "untried" })
         yield* advance(3 * 60_000)
         world.runs = [run(11, "build", "failure"), run(12, "lint", "success")]
         yield* advance(4 * 60_000)
+        assert.deepStrictEqual(yield* watches.start({ ...TARGET, number: 3 }), { kind: "Started", waker: "events" })
       }).pipe(Effect.provide(layerOf(world, sent)))
       assert.lengthOf(sent.messages, 1)
       const [message] = sent.messages
@@ -105,7 +106,7 @@ describe("Watches", () => {
       assert.include(message?.text, "woken by GitHub events")
       assert.strictEqual(message?.details["verdict"], "failed")
       assert.isAtMost(reads(world), 4)
-      assert.deepStrictEqual(sent.entries, ["start", "end"])
+      assert.deepStrictEqual(sent.entries, ["start", "end", "start"])
     }))
 
   it.effect("falls back to polling for every watch when the account has no Event Streams", () =>

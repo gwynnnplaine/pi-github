@@ -399,7 +399,7 @@ describe("watch_checks", () => {
       assert.deepStrictEqual(started, [{ repo: "o/r", number: 2, url: "https://github.com/o/r/pull/2" }])
       const out = textOf(reply)
       assert.include(out, "Watching CI on o/r#2 at ")
-      assert.include(out, "woken by GitHub events")
+      assert.include(out, "woken by GitHub events when the account has them, else polling every 30 s")
       assert.include(out, "Do not poll")
     }))
 

@@ -10,6 +10,8 @@
 - `list_prs` takes `involvement` (`reviewing`, `authored`).
 - A failed request shows GitHub's own reason (such as "Can not approve your own pull request"), not only the HTTP status.
 - Both tools tell the agent to use them instead of running `gh` directly.
+- New `watch_checks`: watches a PR's CI in the background and messages the agent with the verdict and failed logs when no check is running. It is woken by GitHub events (`gh event listen`) when the account has Event Streams and polls every 30 s otherwise; watches resume when the session is reopened. Bash commands that wait on CI in the foreground are blocked with a pointer to it.
+- CI runs on Node 26, with every action pinned to a commit SHA and kept current by Dependabot.
 
 ## [0.4.1] - 2026-12-07
 
