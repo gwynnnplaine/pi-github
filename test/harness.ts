@@ -15,6 +15,8 @@ import { Gh, GhFailed } from "../src/github/gh.ts"
 import { Reads } from "../src/github/reads.ts"
 import { Git, NoBranch, Repos } from "../src/github/repo.ts"
 import type { GithubParams, WriteParams } from "../src/spec.ts"
+import type { StartResult, Watches as WatchesService } from "../src/watch/watches.ts"
+import { Watches } from "../src/watch/watches.ts"
 import { WRITES } from "../src/writes/registry.ts"
 
 export const REPO = { owner: "o", name: "r" }
@@ -81,11 +83,17 @@ const noDownloads = Downloads.of({
   token: Effect.succeed(undefined)
 })
 
+/** Watches that start nothing: each start is pushed to `started` and answered with `answer`. */
+export const fakeWatches = (started: Array<unknown> = [], answer: StartResult = { kind: "Started", waker: "events" }): WatchesService["Service"] =>
+  Watches.of({ start: (target) => Effect.sync(() => (started.push(target), answer)), resume: () => Effect.succeed(0) })
+
 export interface World {
   readonly routes: Routes
   readonly calls?: Array<GhCall>
   /** The checked-out branch; `undefined` is a detached HEAD. Default `feature`. */
   readonly branch?: string | undefined
+  /** Default: `fakeWatches()`. */
+  readonly watches?: WatchesService["Service"]
 }
 
 const layerOf = (world: World) => {
@@ -94,7 +102,8 @@ const layerOf = (world: World) => {
   return Layer.mergeAll(
     Reads.layer.pipe(Layer.provideMerge(gh)),
     Repos.layer.pipe(Layer.provideMerge(git)),
-    Layer.succeed(Downloads, noDownloads)
+    Layer.succeed(Downloads, noDownloads),
+    Layer.succeed(Watches, world.watches ?? fakeWatches())
   )
 }
 

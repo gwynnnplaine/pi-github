@@ -137,6 +137,16 @@ export interface Started<S extends Spec, C = ExtensionContext> {
   readonly dispose: () => Promise<void>
 }
 
+/**
+ * Per event, a cheap check that runs in the entry, before the program loads:
+ * when it answers false the event is ignored and nothing loads. It keeps an
+ * event the program rarely acts on (every bash call, every session start) from
+ * loading the program each time. A gate must not import anything heavy.
+ */
+export type Gates<S extends Spec, C = ExtensionContext> = {
+  readonly [K in SpecEvent<S>]?: (event: EventMap[K]["event"], ctx: C) => boolean
+}
+
 export interface Program<S extends Spec> {
   readonly start: (pi: ExtensionAPI) => Started<S>
 }
@@ -191,7 +201,8 @@ const ON: { readonly [K in EventName]: (pi: ExtensionAPI, handler: EventHandler<
 export const register = <S extends Spec, C extends Notifies>(
   spec: S,
   host: Host<C>,
-  start: () => Promise<Started<S, C>>
+  start: () => Promise<Started<S, C>>,
+  gates: Gates<S, C> = {}
 ): void => {
   let started: Promise<Started<S, C>> | undefined
   const program = (): Promise<Started<S, C>> => (started ??= start())
@@ -207,13 +218,20 @@ export const register = <S extends Spec, C extends Notifies>(
     }, 0)
   }
 
+  const gateOf = <K extends SpecEvent<S>>(name: K): ((event: EventMap[K]["event"], ctx: C) => boolean) => gates[name] ?? (() => true)
+
   const subscribe = (name: SpecEvent<S>, dispatch: Dispatch): void => {
+    const isOpen = gateOf(name)
     switch (dispatch) {
       case "awaited":
-        host.on(name, async (event, ctx) => (await program()).event(name, event, ctx))
+        host.on(name, async (event, ctx) => {
+          if (isOpen(event, ctx)) return (await program()).event(name, event, ctx)
+        })
         break
       case "detached":
-        host.on(name, async (event, ctx) => detach(name, event, ctx))
+        host.on(name, async (event, ctx) => {
+          if (isOpen(event, ctx)) detach(name, event, ctx)
+        })
         break
       default:
         return absurd(dispatch)
@@ -262,7 +280,7 @@ const absurd = (value: never): never => {
 }
 
 /** The Pi extension factory: registers `spec` on Pi and loads the program with `import()` on its first callback. */
-export const defineExtension = <S extends Spec>(spec: S, load: LoadProgram<S>) => (pi: ExtensionAPI): void =>
+export const defineExtension = <S extends Spec>(spec: S, load: LoadProgram<S>, gates: Gates<S> = {}) => (pi: ExtensionAPI): void =>
   register(
     spec,
     {
@@ -270,5 +288,6 @@ export const defineExtension = <S extends Spec>(spec: S, load: LoadProgram<S>) =
       registerCommand: pi.registerCommand.bind(pi),
       registerTool: pi.registerTool.bind(pi)
     },
-    () => load().then((module) => module.default.start(pi))
+    () => load().then((module) => module.default.start(pi)),
+    gates
   )

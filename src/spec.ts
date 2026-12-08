@@ -23,6 +23,7 @@ export const ACTION_NAMES = [
   "list_review_comments",
   "list_pr_checks",
   "get_check_log",
+  "watch_checks",
   "read_file",
   "list_directory",
   "glob_files",
@@ -73,7 +74,7 @@ export const GITHUB_PARAMS = obj({
     description: [
       "Threads (id): format reads an issue, PR or discussion as chronological markdown; list_participants; list_images and download_image.",
       "Lists: list_issues, list_prs (GitHub search; never mixes PRs into issues).",
-      "PRs (id, default: the current branch's open PR): pr_overview; list_changes and get_change (one file's diff); list_pr_commits and get_pr_commit; list_review_comments; list_pr_checks (failures first); get_check_log (the tail of failing checks' logs).",
+      "PRs (id, default: the current branch's open PR): pr_overview; list_changes and get_change (one file's diff); list_pr_commits and get_pr_commit; list_review_comments; list_pr_checks (failures first); get_check_log (the tail of failing checks' logs); watch_checks (wait for CI in the background: a message reports the result).",
       "Code: read_file, list_directory, glob_files, search_code, search_commits.",
       "Every list returns exactly perPage items until the last page, names its total, and prints a cursor for the next page."
     ].join(" ")
@@ -166,7 +167,7 @@ export type WriteParams = Static<typeof GITHUB_WRITE_PARAMS>
 
 export const spec = defineSpec({
   name: "github",
-  events: {},
+  events: { session_start: "detached", tool_call: "awaited" },
   commands: {},
   tools: {
     github: {
@@ -177,6 +178,7 @@ export const spec = defineSpec({
       promptGuidelines: [
         "Use github, not gh pr view, gh pr checks, gh pr diff, gh issue view or gh api, to read issues, PRs, checks, CI logs and repository files; use gh only when the user asks for it.",
         "Use github with the cursor from the previous reply to page any list; stop when the reply says it is the last page.",
+        "After pushing to a branch with a PR, call github watch_checks and carry on or end your turn: never wait for CI with gh pr checks --watch, gh run watch, sleep or repeated github calls.",
         "Use github list_changes then get_change to read a PR's diff one file at a time, rather than fetching the whole PR."
       ],
       parameters: GITHUB_PARAMS

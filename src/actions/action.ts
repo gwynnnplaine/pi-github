@@ -16,6 +16,7 @@ import { Reads } from "../github/reads.ts"
 import { Git, type NoBranch, type NoRepo, type Repo, Repos, slug } from "../github/repo.ts"
 import type { Entity, NoSuchThread } from "../github/thread.ts"
 import { type Position, positionOf } from "../paging.ts"
+import type { Watches } from "../watch/watches.ts"
 import { type AnyActionName, DEFAULT_PER_PAGE, type GithubParams } from "../spec.ts"
 
 export class InvalidRequest extends Data.TaggedError("InvalidRequest")<{
@@ -91,7 +92,7 @@ export type ActionError =
   | NoRepo
   | PartialWrite
 
-export type Services = Gh | Reads | Downloads | Git | Repos
+export type Services = Gh | Reads | Downloads | Git | Repos | Watches
 
 export type Reply = AgentToolResult<Record<string, unknown>>
 

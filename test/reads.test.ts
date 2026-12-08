@@ -10,7 +10,8 @@ import { Gh, GhFailed } from "../src/github/gh.ts"
 import { Reads } from "../src/github/reads.ts"
 import { Git, Repos } from "../src/github/repo.ts"
 import type { GithubParams } from "../src/spec.ts"
-import { BASE, Dynamic, fakeGh, fakeGit, fieldsOf, failureOf, type GhCall, REPO, type Routes, runRead, textOf } from "./harness.ts"
+import { BASE, Dynamic, fakeGh, fakeGit, fakeWatches, fieldsOf, failureOf, type GhCall, REPO, type Routes, runRead, textOf } from "./harness.ts"
+import { Watches } from "../src/watch/watches.ts"
 
 const SHA = "0123456789abcdef0123456789abcdef01234567"
 
@@ -262,7 +263,8 @@ const runWithLogs = (params: GithubParams, logs: Readonly<Record<number, string 
   const layer = Layer.mergeAll(
     Reads.layer.pipe(Layer.provideMerge(Layer.succeed(Gh, gh))),
     Repos.layer.pipe(Layer.provideMerge(Layer.succeed(Git, fakeGit("feature")))),
-    Layer.succeed(Downloads, downloads)
+    Layer.succeed(Downloads, downloads),
+    Layer.succeed(Watches, fakeWatches())
   )
   return ACTIONS[params.action]({ action: params.action, params, repo: REPO, cwd: "/work" }).pipe(Effect.provide(layer))
 }
@@ -384,5 +386,38 @@ describe("list_prs involvement", () => {
       const error = failureOf(yield* Effect.exit(run({ action: "list_issues", involvement: "authored" })))
       assert.instanceOf(error, InvalidRequest)
       assert.include(error.message, "list_prs only")
+    }))
+})
+
+describe("watch_checks", () => {
+  const open = { ...base }
+
+  it.effect("starts a background watch of the PR and says not to wait for it", () =>
+    Effect.gen(function*() {
+      const started: Array<unknown> = []
+      const reply = yield* runRead({ action: "watch_checks", id: 2 }, { routes: open, watches: fakeWatches(started) })
+      assert.deepStrictEqual(started, [{ repo: "o/r", number: 2, url: "https://github.com/o/r/pull/2" }])
+      const out = textOf(reply)
+      assert.include(out, "Watching CI on o/r#2 at ")
+      assert.include(out, "woken by GitHub events")
+      assert.include(out, "Do not poll")
+    }))
+
+  it.effect("watches the current branch's PR when no id is given", () =>
+    Effect.gen(function*() {
+      const started: Array<unknown> = []
+      yield* runRead({ action: "watch_checks" }, {
+        routes: { ...open, [`${BASE}/pulls?state=open&head=o%3Afeature`]: [{ number: 2, html_url: "https://github.com/o/r/pull/2" }] },
+        watches: fakeWatches(started)
+      })
+      assert.lengthOf(started, 1)
+    }))
+
+  it.effect("refuses a closed PR, and names the watches when MAX_WATCHES are running", () =>
+    Effect.gen(function*() {
+      const closed = yield* Effect.exit(runRead({ action: "watch_checks", id: 2 }, { routes: { ...open, [`${BASE}/pulls/2`]: pull({ state: "closed" }) } }))
+      assert.include(failureOf(closed).message, "o/r#2 is closed, so it has no CI to wait for")
+      const full = yield* Effect.exit(runRead({ action: "watch_checks", id: 2 }, { routes: open, watches: fakeWatches([], { kind: "Full", watching: ["o/r#1", "o/r#3"] }) }))
+      assert.include(failureOf(full).message, "already watching 2 PRs (o/r#1, o/r#3)")
     }))
 })
