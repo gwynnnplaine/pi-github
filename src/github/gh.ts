@@ -103,19 +103,23 @@ export const githubReasonOf = (stdout: string): string | undefined =>
 
 /** The gh CLI. The seam tests replace. */
 export class Gh extends Context.Service<Gh, {
-  /** stdout of `gh <args>`; fails on a nonzero exit, a timeout, or an abort. `effect` defaults to read. */
-  readonly run: (operation: string, args: ReadonlyArray<string>, effect?: GhEffect) => Effect.Effect<string, GhFailed>
+  /**
+   * stdout of `gh <args>`; fails on a nonzero exit, a timeout, or an abort.
+   * `effect` defaults to read; `timeoutMs` to 60 s, longer only for a call
+   * that waits on purpose, such as `gh event listen`.
+   */
+  readonly run: (operation: string, args: ReadonlyArray<string>, effect?: GhEffect, timeoutMs?: number) => Effect.Effect<string, GhFailed>
 }>()("github/Gh") {
   static readonly fromPi = (pi: ExtensionAPI) =>
     Gh.of({
-      run: Effect.fn("github.gh")(function*(operation, args, effect = "read") {
+      run: Effect.fn("github.gh")(function*(operation, args, effect = "read", timeoutMs = TIMEOUT_MS) {
         yield* Effect.annotateCurrentSpan({
           "github.operation": operation,
           "github.effect": effect,
           "gh.args": args.filter((a) => !/^(query|body)=/.test(a)).join(" ").slice(0, 300)
         })
         const result = yield* Effect.tryPromise({
-          try: (signal) => pi.exec("gh", [...args], { signal, timeout: TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES }),
+          try: (signal) => pi.exec("gh", [...args], { signal, timeout: timeoutMs, maxBuffer: MAX_OUTPUT_BYTES }),
           catch: (cause) => new GhFailed({ operation, code: -1, stderr: String(cause), isKilled: false, effect })
         })
         if (result.code !== 0 || result.killed) {
