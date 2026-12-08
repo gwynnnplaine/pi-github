@@ -9,137 +9,125 @@
 
 </div>
 
-> Fork of the archived [maria-rcks/pi-github](https://github.com/maria-rcks/pi-github), continued under [@gwynnnplaine](https://github.com/gwynnnplaine).
+GitHub tools for [Pi](https://pi.dev). They run the `gh` CLI you already have, and reply in markdown.
 
-**A simple, reliable GitHub tool for your agents.** Wraps the `gh` CLI you already have.
+There are two tools:
 
-- **Markdown-formatted** output. LLMs read it far better than raw JSON.
-- **Infers the repo** from `git remote origin`, so neither you nor the agent fusses with `owner`/`repo`.
-- **Pages properly**: full pages, a total, and a cursor that never skips or repeats.
-- **Handles pictures** — lists and downloads image attachments from issues and PRs.
-- **Knows your branch**: PR actions default to the current branch's open PR.
-- **Writes safely** through a separate `github_write` tool: merge and approve refuse if the PR moved since you read it.
+- `github` reads: issues, PRs, diffs, reviews, checks, files, search.
+- `github_write` changes things: opens, updates, reviews and merges PRs, comments, re-runs checks.
 
-Just tell Pi `review #1234` and it works.
+Writes have their own tool, so you can allow `github` freely and ask before every `github_write`.
+
+You don't pass the repository. It is read from `git remote origin` (in a fork, the fork). PR actions use the current branch's open PR when you don't give a number.
 
 ## Install
 
 ```bash
 pi install npm:@gwynnnplaine/pi-github
-# or
-pi install git:github.com/gwynnnplaine/pi-github
-# or
-pi install /absolute/path/to/pi-github
 ```
 
-## Requires `gh`
+You need `gh` on your `PATH`, logged in once with `gh auth login`.
 
-- Install `gh` and put it on `PATH`.
-- Authenticate once: `gh auth login`.
-- Skip `owner`/`repo`. They're inferred from `git remote origin`.
+Then ask Pi in plain words: "review #1234", "why is CI failing on my PR", "open a PR for this branch".
 
-## Use
+## `github`: reading
 
-Ask Pi in plain language. It routes to the `github` tool.
+Each call takes an `action`. Lists come a page at a time (see [Paging](#paging)).
 
-```
-"review #1234"
-"list open PRs"
-"PR overview for 88 — files, reviews, checks"
-"show the diff for src/index.ts in PR 88"
-"read src/index.ts from main"
-"search the repo for 'fetchThread'"
-```
+**Issues, PRs and discussions**
 
-Pass `owner`/`repo` to target another repo; omit them to use the current one.
+| Action | What it does |
+|--------|--------------|
+| `format` | The whole thread, oldest first. Filter by `author`, `kind`, `since`, `until`, `contains`. |
+| `list_participants` | Who took part, their role, how many times they wrote. |
+| `list_issues` | Issues (not PRs). `state`, and `query` takes GitHub search syntax. |
+| `list_prs` | PRs with draft and review state. `state`, `query`, `involvement` (`reviewing`, `authored`). |
+| `list_images` | The images in a thread, numbered. |
+| `download_image` | Saves one image by `imageId` and shows it to the agent. |
 
-## Actions
+**One PR**
 
-Two tools: `github` reads, `github_write` changes things. Each takes an `action`. Keeping writes in their own tool lets you allow `github` freely and gate `github_write`.
+| Action | What it does |
+|--------|--------------|
+| `pr_overview` | The summary to start from: state, mergeability, commits behind the base, auto-merge, unresolved threads, latest review per reviewer, checks, biggest files, and the head commit SHA. |
+| `list_changes` | Changed files, numbered. |
+| `get_change` | One file's diff, by its number from `list_changes`. |
+| `list_pr_commits` | Commits, oldest first. |
+| `get_pr_commit` | One commit's message and diff. |
+| `list_review_comments` | Review threads with their ids, and whether each is resolved or outdated. |
+| `list_pr_checks` | CI checks, failures first. |
+| `get_check_log` | The log of each failing GitHub Actions check, cut to end at its last error. |
+| `watch_checks` | Waits for CI in the background. See [Watching CI](#watching-ci). |
 
-### `github` (read)
+**Code**
 
-| Action | Does | Scope |
-|--------|------|-------|
-| `format` | Thread → chronological markdown. Filters: `author`, `kind`, `since`, `until`, `contains` | issue / PR / discussion |
-| `list_participants` | Everyone in the thread, with roles and entry counts | thread |
-| `list_images` | Images in a thread, numbered | thread |
-| `download_image` | Save one image by `imageId` and show it | thread |
-| `list_issues` | Issues (never PRs). `state`, `query` with GitHub search qualifiers | repo |
-| `list_prs` | PRs with draft and review state. `state`, `query`, `involvement` (`reviewing`, `authored`) | repo |
-| `pr_overview` | State, mergeability, commits behind the base, auto-merge, unresolved threads, the full head SHA, latest review per reviewer, checks, largest files. Toggle with `includeFiles`/`includeReviews`/`includeChecks` | PR |
-| `list_changes` | Changed files, numbered | PR |
-| `get_change` | One file's diff by `changeId` | PR |
-| `list_pr_commits` | Commits, oldest first | PR |
-| `get_pr_commit` | One commit's message and diffs by `commitSha` (or prefix) | PR |
-| `list_review_comments` | Review threads with their ids, resolved and outdated marks. Filters: `threadState`, `author`, `path`, `since`, `until` | PR |
-| `list_pr_checks` | Check runs, failures first | PR |
-| `get_check_log` | Each failing check's log (GitHub Actions), up to its last error line, without colour codes or post-job cleanup. `check`, `tailLines` | PR |
-| `watch_checks` | Watches CI in the background and returns at once; when no check is running, a message wakes the agent with the verdict and each failed log. See [Watching CI](#watching-ci) | PR |
-| `read_file` | Numbered lines. `startLine`, `endLine`, `ref` | repo |
-| `list_directory` | Directory entries. `path`, `ref` | repo |
-| `glob_files` | Paths matching `filePattern` (`src/**/*.ts`, `**/*.{md,mdx}`). `ref` | repo |
-| `search_code` | GitHub code search with matching fragments. `query`, `path` | repo |
-| `search_commits` | Commit search. `query`, `author`, `since`, `until` | repo |
+| Action | What it does |
+|--------|--------------|
+| `read_file` | A file with line numbers, at any `ref`. |
+| `list_directory` | A folder's contents. |
+| `glob_files` | Paths matching a pattern such as `src/**/*.ts`. |
+| `search_code` | GitHub code search, with the matching lines. |
+| `search_commits` | Commit search by text, `author` and date. |
 
-### `github_write`
+## `github_write`: changing things
 
-| Action | Does |
-|--------|------|
-| `create_pr` | Open a PR from `head` (default: the current branch, already pushed) into `base`, with `title`, `body`, `draft`, `addLabels`, `reviewers`. Returns the open PR if there is one |
-| `update_pr` | `title`, `body`, `state` (close/reopen), `ready` (or back to draft), `addLabels`, `removeLabels`, `reviewers` |
-| `merge_pr` | Merge with `method`, or `auto` to merge once checks pass. Needs `expectedHeadSha` |
-| `review_pr` | `verdict` (approve, request_changes, comment), `body`, line `comments`. Approving needs `expectedHeadSha` |
-| `rerun_checks` | Re-run the failing checks, or one named `check` |
-| `comment` | Comment on an issue, PR or discussion |
-| `reply_thread` | Reply to a review thread by `threadId`, and/or `resolved` to resolve or reopen it |
-| `create_issue` | `title`, `body`, `addLabels`, `assignees` |
-| `update_issue` | `title`, `body`, `state`, `addLabels`, `removeLabels`, `assignees` |
+| Action | What it does |
+|--------|--------------|
+| `create_pr` | Opens a PR from the current branch (it must be pushed). Can add labels and reviewers. If the branch already has an open PR, returns that one. |
+| `update_pr` | Changes title or body, closes or reopens, marks ready or draft, adds or removes labels, requests reviewers. |
+| `merge_pr` | Merges now, or turns on auto-merge with `auto`. |
+| `review_pr` | Approves, requests changes or comments, with optional comments on lines. |
+| `rerun_checks` | Re-runs the failed checks, or one named check. |
+| `comment` | Comments on an issue, PR or discussion. |
+| `reply_thread` | Replies to a review thread, and can resolve or reopen it. |
+| `create_issue` | Opens an issue with labels and assignees. |
+| `update_issue` | Changes an issue's title, body, state, labels or assignees. |
 
-`expectedHeadSha` is the head SHA `pr_overview` printed. If someone pushed since, merge and approve refuse and name the new SHA, so nothing is approved or merged unread. A failed write says whether GitHub refused it (nothing changed) or the outcome is unknown (read it back before retrying); a write with several steps that stops part-way is a tool error listing what was applied, what failed and what was not tried, so only the missing part is retried.
+Three rules keep writes safe:
 
+- **Merge and approve need `expectedHeadSha`**, the head SHA from `pr_overview`. If someone pushed since, they refuse and show the new SHA, so nothing gets merged or approved without being read.
+- **A failed write says what happened.** Either GitHub refused it and nothing changed, or the result is unknown and you should check before trying again.
+- **A write with several steps that stops halfway fails loudly.** For example, a PR is created but adding a label fails. The error lists what was done, what failed and what was not tried, so the agent retries only the missing part.
 
 ## Watching CI
 
-`github watch_checks` starts a background watch of a PR's checks and returns at once, so the agent can keep working or end its turn. When no check is running, a message reports the verdict (passed, failed, no checks started, timed out, or the PR was merged or closed) and starts a turn, with each failed GitHub Actions log.
+`watch_checks` starts watching a PR's checks and returns at once. The agent can keep working or stop. When no check is running any more, a message arrives with the result (passed, failed, no checks, timed out, or the PR was merged or closed) and the logs of the failed checks. The message starts a new turn, so the agent picks it up on its own.
 
-- **Woken by GitHub events when the account has them.** The watch listens with `gh event listen` (gh 2.105 or later, Event Streams preview) for check suites, pushes and the PR closing, and reads the checks after each event. Accounts without Event Streams get `HTTP 403`; every watch then polls every 30 s, backing off when reads fail. Either way the verdict comes from reading the checks, never from an event.
-- **After a push,** "no checks" counts only once 3 minutes have passed on that head, since GitHub registers checks a moment late. A watch stops after 60 minutes, naming the checks still running.
-- **At most 5 watches run at once.** They stop when Pi exits and resume when the session is reopened.
-- **Bash commands that wait on CI in the foreground** (`gh pr checks --watch`, `gh run watch`, `gh event listen`) are blocked with a pointer to `watch_checks`.
+- **How it notices changes.** If your GitHub account has [Event Streams](https://gh.io/event-streams-docs) (a preview, gh 2.105 or later), GitHub tells the watch when checks change. Otherwise it checks every 30 seconds. Either way, the result comes from reading the checks, not from the notification.
+- **Right after a push** GitHub takes a moment to list the checks, so "no checks" counts only after 3 minutes. A watch gives up after 60 minutes and says which checks were still running.
+- **Up to 5 watches at once.** They stop when Pi exits and start again when you reopen the session.
+- **Waiting in the terminal is blocked.** `gh pr checks --watch`, `gh run watch` and `gh event listen` would freeze the agent until CI ends, so the agent is told to use `watch_checks` instead.
 
 ## Paging
 
-Every list returns exactly `perPage` items (default 20, max 100) until the last page, says how many there are in total, and ends with the `cursor` for the next page. A cursor only works for the same call with the same filters, so a page is never skipped or repeated. Replies stay under Pi's 50 KB output limit by moving whole items to the next page.
+Every list returns `perPage` items (20 by default, 100 at most), the total, and a `cursor` for the next page. A cursor only works for the same call with the same filters, so pages never skip or repeat. Replies stay under Pi's 50 KB limit by moving whole items to the next page.
 
-## Params
+## Other repositories
 
-- `owner`, `repo`: optional; read from `git remote origin` (in a fork, the fork).
-- `id`: issue, PR or discussion number. `entity` (`issue | pr | discussion`) is detected when left out. PR actions default to the current branch's open PR.
-- `perPage`, `cursor`: paging for every list.
+Pass `owner` and `repo` to work on a repository other than the current one. `id` is the issue, PR or discussion number.
 
-Errors name the action, the repository and what to do next: a PR-only action on an issue points at `format`, a missing image or change lists the ids that exist, and a `gh` failure shows gh's own message.
+## Credits
+
+- Started as a fork of [maria-rcks/pi-github](https://github.com/maria-rcks/pi-github), which is now archived.
+- The write tool and the PR review reads follow the GitHub tools in [T3 Code](https://github.com/pingdotgg/t3code) by [Ping](https://github.com/pingdotgg).
 
 ## Development
 
-Built on [Effect](https://effect.website) 4 and `@earendil-works/pi-schema`. Each action lives in its own folder under `src/actions`; `src/actions/registry.ts` maps every action name to one, so a missing action fails the build. Effect loads on the first tool call, not at Pi startup.
+Built with [Effect](https://effect.website) 4. Each action is its own folder under `src/actions` (reads) or `src/writes` (writes). Effect loads only when a tool is used or a CI watch resumes, so it doesn't slow down Pi's startup.
 
 ```bash
 pnpm install
 pnpm check   # types, lint, tests
 ```
 
-## Release
-
-Bump `version` in `package.json`, move the `## Unreleased` notes in `CHANGELOG.md` under `## [x.y.z] - date`, then push a signed tag:
+To release, bump `version` in `package.json`, move the `## Unreleased` notes in `CHANGELOG.md` under the new version, and push a signed tag:
 
 ```bash
 git tag -m "vX.Y.Z" vX.Y.Z && git push origin vX.Y.Z
 ```
 
-The release workflow checks the tag matches `package.json`, runs `pnpm check`, publishes to npm and creates the GitHub release with those notes.
+CI then checks the tag matches `package.json`, runs `pnpm check`, publishes to npm and creates the GitHub release. npm scans each new version before it goes public, which can take several minutes.
 
-## Links
+## License
 
-- Repository: https://github.com/gwynnnplaine/pi-github
-- Issues: https://github.com/gwynnnplaine/pi-github/issues
+MIT
