@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.6.0] - 2026-12-08
 
 - `merge_pr` checks the method against what the repository allows and what the base branch's rules allow (allowed methods, linear history), so a repo that allows only squash is no longer sent a merge commit. Without `method` it uses GitHub's suggested method, else the first allowed one. These settings are now read through GraphQL, which shows them to anyone who can read the repo; the REST API shows them to admins only, which made the default wrong on other people's repos.
 - `merge_pr` adds the PR to the merge queue on a branch that has one, refuses a draft (pointing at `update_pr ready`), refuses `auto` when the repo turns auto-merge off, and says when GitHub deletes the head branch after the merge.
