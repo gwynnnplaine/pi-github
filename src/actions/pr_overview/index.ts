@@ -1,7 +1,8 @@
-/** pr_overview: a PR's state, branches, latest review per reviewer, checks by outcome and its largest files. */
+/** pr_overview: a PR's state, branches, how it may be merged, latest review per reviewer, checks by outcome and its largest files. */
 import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
 import { type Check, fetchBehindBy, fetchChecks, fetchMergeState, fetchPull, fetchReviewStates, type MergeState, OUTCOME_ORDER } from "../../github/pull.ts"
+import { fetchMergePolicy, policyLine } from "../../github/mergePolicy.ts"
 import { Reads } from "../../github/reads.ts"
 import { slug } from "../../github/repo.ts"
 import { defineAction, parsePull, pullNumberOf, reply, who } from "../action.ts"
@@ -51,13 +52,14 @@ export default defineAction<OverviewRequest>({
     const number = yield* pullNumberOf(call, request.id)
     const pr = yield* fetchPull(call.action, call.repo, number)
     const reads = yield* Reads
-    const [merge, behindBy, reviews, checks, changes] = yield* Effect.all([
+    const [merge, behindBy, policy, reviews, checks, changes] = yield* Effect.all([
       fetchMergeState(call.action, call.repo, number),
       Effect.map(Effect.result(fetchBehindBy(call.action, call.repo, pr)), (r) => (Result.isFailure(r) ? undefined : r.success)),
+      Effect.map(Effect.result(fetchMergePolicy(call.action, call.repo, number, pr.baseRef)), (r) => (Result.isFailure(r) ? undefined : r.success)),
       request.sections.has("reviews") ? Effect.map(fetchReviewStates(call.action, call.repo, number), (m) => [...m.entries()]) : Effect.succeed(undefined),
       request.sections.has("checks") ? fetchChecks(call.action, call.repo, pr.headSha) : Effect.succeed(undefined),
       request.sections.has("files") ? reads.changes(call.repo, number) : Effect.succeed(undefined)
-    ], { concurrency: 5 })
+    ], { concurrency: 6 })
     const lines = [
       `# ${slug(call.repo)}#${pr.number}: ${pr.title}`,
       "",
@@ -65,7 +67,8 @@ export default defineAction<OverviewRequest>({
       `- ${pr.headRef} → ${pr.baseRef} at ${pr.headSha}`,
       `- Head SHA ${pr.headSha} is the expectedHeadSha for github_write merge_pr and review_pr approve.`,
       `- ${pr.changedFiles} files, +${pr.additions} −${pr.deletions}`,
-      ...stateLines(merge, behindBy)
+      ...stateLines(merge, behindBy),
+      policy === undefined ? "- merge with: unknown (could not read the merge settings or branch rules)" : policyLine(policy)
     ]
     if (reviews !== undefined) {
       lines.push("", "## Reviews (latest per reviewer)")
@@ -89,7 +92,10 @@ export default defineAction<OverviewRequest>({
       isAutoMergeOn: merge === undefined ? null : merge.autoMergeMethod !== undefined,
       autoMergeMethod: merge?.autoMergeMethod ?? null,
       unresolvedThreads: merge?.unresolvedThreads ?? null,
-      isUnresolvedThreadsLowerBound: merge?.isThreadCountPartial ?? null
+      isUnresolvedThreadsLowerBound: merge?.isThreadCountPartial ?? null,
+      allowedMergeMethods: policy?.allowed ?? null,
+      defaultMergeMethod: policy?.defaultMethod ?? null,
+      isMergeQueue: policy?.isQueue ?? null
     })
   })
 })

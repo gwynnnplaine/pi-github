@@ -5,7 +5,7 @@ import * as Schema from "effect/Schema"
 import type { WriteParams } from "../../spec.ts"
 import { defineAction, InvalidRequest, reply } from "../../actions/action.ts"
 import { GhFailed, restGet, restSend } from "../../github/gh.ts"
-import { readRepoSettings } from "../../github/pullWrite.ts"
+import { readDefaultBranch } from "../../github/pullWrite.ts"
 import { addLabelsStep, reviewersStep, runSteps, type Step } from "../steps.ts"
 import { Git, slug } from "../../github/repo.ts"
 
@@ -55,7 +55,7 @@ export default defineAction<Request, WriteParams>({
         isCreated: false
       })
     }
-    const base = request.base ?? (yield* readRepoSettings(call.action, call.repo)).defaultBranch
+    const base = request.base ?? (yield* readDefaultBranch(call.action, call.repo))
     const created = yield* restSend(call.action, "POST", `${path}/pulls`, [
       ["title", request.title],
       ["body", request.body],

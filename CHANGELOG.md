@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+- `merge_pr` checks the method against what the repository allows and what the base branch's rules allow (allowed methods, linear history), so a repo that allows only squash is no longer sent a merge commit. Without `method` it uses GitHub's suggested method, else the first allowed one. These settings are now read through GraphQL, which shows them to anyone who can read the repo; the REST API shows them to admins only, which made the default wrong on other people's repos.
+- `merge_pr` adds the PR to the merge queue on a branch that has one, refuses a draft (pointing at `update_pr ready`), refuses `auto` when the repo turns auto-merge off, and says when GitHub deletes the head branch after the merge.
+- `pr_overview` shows the allowed merge methods, the default, whether the branch has a merge queue, whether auto-merge is allowed and whether the head branch is deleted after the merge.
+
 ## [0.5.0] - 2026-12-08
 
 - New `github_write` tool: `create_pr`, `update_pr`, `merge_pr`, `review_pr`, `rerun_checks`, `comment`, `reply_thread`, `create_issue`, `update_issue`. Merge and approve need `expectedHeadSha` and refuse if the PR moved. A failed write says whether GitHub refused it or the outcome is unknown. A write of several requests that stops part-way fails as a Pi tool error naming what was applied, what failed and what was not tried, plus the read that shows the current state.

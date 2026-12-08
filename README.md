@@ -49,7 +49,7 @@ Each call takes an `action`. Lists come a page at a time (see [Paging](#paging))
 
 | Action | What it does |
 |--------|--------------|
-| `pr_overview` | The summary to start from: state, mergeability, commits behind the base, auto-merge, unresolved threads, latest review per reviewer, checks, biggest files, and the head commit SHA. |
+| `pr_overview` | The summary to start from: state, mergeability, commits behind the base, how it can be merged (allowed methods, the default, merge queue), auto-merge, unresolved threads, latest review per reviewer, checks, biggest files, and the head commit SHA. |
 | `list_changes` | Changed files, numbered. |
 | `get_change` | One file's diff, by its number from `list_changes`. |
 | `list_pr_commits` | Commits, oldest first. |
@@ -75,7 +75,7 @@ Each call takes an `action`. Lists come a page at a time (see [Paging](#paging))
 |--------|--------------|
 | `create_pr` | Opens a PR from the current branch (it must be pushed). Can add labels and reviewers. If the branch already has an open PR, returns that one. |
 | `update_pr` | Changes title or body, closes or reopens, marks ready or draft, adds or removes labels, requests reviewers. |
-| `merge_pr` | Merges now, or turns on auto-merge with `auto`. |
+| `merge_pr` | Merges now, or turns on auto-merge with `auto`. Uses only a method the repo and the base branch's rules allow; without `method` it takes GitHub's suggested one. On a branch with a merge queue it adds the PR to the queue. |
 | `review_pr` | Approves, requests changes or comments, with optional comments on lines. |
 | `rerun_checks` | Re-runs the failed checks, or one named check. |
 | `comment` | Comments on an issue, PR or discussion. |

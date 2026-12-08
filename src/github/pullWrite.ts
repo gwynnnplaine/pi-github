@@ -1,4 +1,4 @@
-/** The GitHub calls the PR write actions share: reading a PR to write to, repository merge settings, the head guard, and review requests. */
+/** The GitHub calls the PR write actions share: reading a PR to write to, the default branch, the head guard, and review requests. */
 import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
@@ -17,7 +17,8 @@ const PullJson = Schema.Struct({
   merged: Schema.optional(Schema.Boolean),
   html_url: Schema.String,
   node_id: Schema.String,
-  head: Schema.Struct({ sha: Schema.String })
+  head: Schema.Struct({ sha: Schema.String, ref: Schema.String }),
+  base: Schema.Struct({ ref: Schema.String })
 })
 
 /** A PR as a write needs it: its GraphQL node id and head commit. */
@@ -32,6 +33,9 @@ export interface WritablePull {
   readonly nodeId: string
   /** The full head commit SHA. */
   readonly headSha: string
+  readonly headRef: string
+  /** The branch the PR merges into; its rules decide the allowed merge methods. */
+  readonly baseRef: string
 }
 
 export const readPull = (operation: string, repo: Repo, number: number) =>
@@ -43,32 +47,17 @@ export const readPull = (operation: string, repo: Repo, number: number) =>
       isDraft: pr.draft ?? false,
       url: pr.html_url,
       nodeId: pr.node_id,
-      headSha: pr.head.sha
+      headSha: pr.head.sha,
+      headRef: pr.head.ref,
+      baseRef: pr.base.ref
     }))
   )
 
-const RepoJson = Schema.Struct({
-  default_branch: Schema.String,
-  allow_merge_commit: Schema.optional(Schema.Boolean),
-  allow_squash_merge: Schema.optional(Schema.Boolean),
-  allow_rebase_merge: Schema.optional(Schema.Boolean)
-})
+const RepoJson = Schema.Struct({ default_branch: Schema.String })
 
-export type MergeMethod = "merge" | "squash" | "rebase"
-
-export interface RepoSettings {
-  readonly defaultBranch: string
-  /** The first merge method the repository allows (merge, squash, rebase); `merge` when it reports none. */
-  readonly defaultMethod: MergeMethod
-}
-
-export const readRepoSettings = (operation: string, repo: Repo) =>
-  restGet(operation, base(repo), RepoJson).pipe(
-    Effect.map((r): RepoSettings => ({
-      defaultBranch: r.default_branch,
-      defaultMethod: r.allow_merge_commit === true ? "merge" : r.allow_squash_merge === true ? "squash" : r.allow_rebase_merge === true ? "rebase" : "merge"
-    }))
-  )
+/** The branch a new PR targets when none is named. Merge settings live in `mergePolicy.ts`: REST shows them to admins only. */
+export const readDefaultBranch = (operation: string, repo: Repo) =>
+  restGet(operation, base(repo), RepoJson).pipe(Effect.map((r) => r.default_branch))
 
 const HEAD_SHA = /^[0-9a-f]{7,40}$/i
 

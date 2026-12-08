@@ -114,6 +114,41 @@ describe("pr_overview state", () => {
       assert.include(out, "unresolved review threads: at least 2")
     }))
 
+  it.effect("names the allowed merge methods, the default and the queue, so the agent picks before merging", () =>
+    Effect.gen(function*() {
+      const settings = {
+        data: {
+          repository: {
+            mergeCommitAllowed: true,
+            squashMergeAllowed: true,
+            rebaseMergeAllowed: false,
+            viewerDefaultMergeMethod: "MERGE",
+            autoMergeAllowed: false,
+            deleteBranchOnMerge: true,
+            pullRequest: { isMergeQueueEnabled: false }
+          }
+        }
+      }
+      const graphql = new Dynamic((args) => (args.some((a) => a.includes("mergeCommitAllowed")) ? settings : mergeState()))
+      const routes = { graphql, [`${BASE}/rules/branches/main`]: [{ type: "required_linear_history" }] }
+      const reply = yield* run({ action: "pr_overview", id: 2 }, routes)
+      assert.include(
+        textOf(reply),
+        "- merge with: squash (default) · merge queue: no · auto-merge allowed: no · head branch deleted after merge: yes\n  (repository settings turn off rebase; linear history is required, so no merge commits)"
+      )
+      assert.deepStrictEqual(
+        [reply.details?.["allowedMergeMethods"], reply.details?.["defaultMergeMethod"], reply.details?.["isMergeQueue"]],
+        [["squash"], "squash", false]
+      )
+    }))
+
+  it.effect("says the merge methods are unknown when the settings cannot be read, and still answers", () =>
+    Effect.gen(function*() {
+      const out = textOf(yield* run({ action: "pr_overview", id: 2 }))
+      assert.include(out, "- merge with: unknown")
+      assert.include(out, "mergeable: mergeable")
+    }))
+
   it.effect("compares against the fork's owner", () =>
     Effect.gen(function*() {
       const routes = {

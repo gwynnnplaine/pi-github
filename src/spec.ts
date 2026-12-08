@@ -128,7 +128,7 @@ const names = (description: string) => arr(str({ minLength: 1 }), { minItems: 1,
 export const GITHUB_WRITE_PARAMS = obj({
   action: oneOf(WRITE_ACTION_NAMES, {
     description: [
-      "PRs (id, default: the current branch's open PR): create_pr (from head, default the current branch, already pushed); update_pr; merge_pr and review_pr (approve) need expectedHeadSha from pr_overview and refuse if the head moved; rerun_checks.",
+      "PRs (id, default: the current branch's open PR): create_pr (from head, default the current branch, already pushed); update_pr; merge_pr and review_pr (approve) need expectedHeadSha from pr_overview and refuse if the head moved; merge_pr uses an allowed method and joins the merge queue where the branch has one; rerun_checks.",
       "Conversation: comment (on an issue or PR by id); reply_thread (reply to or resolve a review thread by threadId from list_review_comments).",
       "Issues: create_issue; update_issue."
     ].join(" ")
@@ -158,7 +158,7 @@ export const GITHUB_WRITE_PARAMS = obj({
     body: str({ minLength: 1 })
   }), { maxItems: 50, description: "review_pr: line comments on the diff." })),
   expectedHeadSha: opt(str({ minLength: 7, description: "merge_pr, review_pr approve: the head SHA you read (pr_overview prints it). Refused if the PR moved since." })),
-  method: opt(oneOf(["merge", "squash", "rebase"], { description: "merge_pr: Default: the repository's default, else merge." })),
+  method: opt(oneOf(["merge", "squash", "rebase"], { description: "merge_pr: must be one the repository and the base branch's rules allow (pr_overview lists them). Default: GitHub's suggested method, else the first allowed. Ignored on a branch with a merge queue." })),
   auto: opt(bool({ description: "merge_pr: enable auto-merge, so GitHub merges once required checks and reviews pass." })),
   check: opt(str({ minLength: 1, description: "rerun_checks: one check by name. Default: every failing check." }))
 })
@@ -190,7 +190,7 @@ export const spec = defineSpec({
       promptSnippet: "Create, update, review and merge PRs, comment, resolve review threads, and file or update issues.",
       promptGuidelines: [
         "Use github_write, not gh pr create, gh pr merge, gh pr review, gh issue create or gh api, to change PRs and issues; use gh only when the user asks for it.",
-        "Before github_write merge_pr or review_pr approve, read the PR with github pr_overview and pass its head SHA as expectedHeadSha."
+        "Before github_write merge_pr or review_pr approve, read the PR with github pr_overview and pass its head SHA as expectedHeadSha; for merge_pr, pick a method from the allowed ones it lists, or leave method out for the default."
       ],
       parameters: GITHUB_WRITE_PARAMS
     }

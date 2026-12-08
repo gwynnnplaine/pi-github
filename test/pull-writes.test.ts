@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect"
 import { InvalidRequest, NotFound, PartialWrite } from "../src/actions/action.ts"
 import { GhFailed } from "../src/github/gh.ts"
 import type { WriteParams } from "../src/spec.ts"
-import { BASE, failureOf, fieldsOf, type GhCall, runWrite, type Routes, textOf } from "./harness.ts"
+import { BASE, Dynamic, failureOf, fieldsOf, type GhCall, runWrite, type Routes, textOf } from "./harness.ts"
 
 const SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
 const URL2 = "https://github.com/o/r/pull/2"
@@ -215,15 +215,44 @@ describe("update_pr", () => {
     }))
 })
 
+/** GraphQL answers for merge_pr: the merge settings, a queue entry at position 3, `{}` for other mutations. */
+const mergeGraphql = (settings: Record<string, unknown> = {}) =>
+  new Dynamic((args) =>
+    args.some((a) => a.includes("mergeCommitAllowed"))
+      ? {
+        data: {
+          repository: {
+            mergeCommitAllowed: false,
+            squashMergeAllowed: true,
+            rebaseMergeAllowed: true,
+            viewerDefaultMergeMethod: "SQUASH",
+            autoMergeAllowed: true,
+            deleteBranchOnMerge: false,
+            pullRequest: { isMergeQueueEnabled: false },
+            ...settings
+          }
+        }
+      }
+      : args.some((a) => a.includes("enqueuePullRequest"))
+      ? { data: { enqueuePullRequest: { mergeQueueEntry: { position: 3 } } } }
+      : {})
+
+const RULES = `${BASE}/rules/branches/main`
+
+/** PR #2 on a repository like t3code: no merge commits, squash suggested, and a branch rule allowing squash and rebase. */
+const MERGEABLE: Routes = {
+  ...ON_PR2,
+  graphql: mergeGraphql(),
+  [RULES]: [{ type: "deletion" }, { type: "pull_request", parameters: { allowed_merge_methods: ["squash", "rebase"] } }]
+}
+
+const MERGED = { sha: "ffff000", merged: true, message: "Pull Request successfully merged" }
+
 describe("merge_pr", () => {
-  it.effect("merges with the repository's first allowed method and reports the merge commit", () =>
+  it.effect("merges with GitHub's suggested method when none is named, and reports the merge commit", () =>
     Effect.gen(function*() {
       const calls: Array<GhCall> = []
-      const reply = yield* run({ action: "merge_pr", expectedHeadSha: SHA.slice(0, 7) }, {
-        ...ON_PR2,
-        [BASE]: REPO_SETTINGS,
-        "PUT /repos/o/r/pulls/2/merge": { sha: "ffff000", merged: true, message: "Pull Request successfully merged" }
-      }, calls)
+      const reply = yield* run({ action: "merge_pr", expectedHeadSha: SHA.slice(0, 7) }, { ...MERGEABLE, "PUT /repos/o/r/pulls/2/merge": MERGED }, calls)
       assert.deepStrictEqual(writesOf(calls), [{ route: "PUT /repos/o/r/pulls/2/merge", fields: [["sha", SHA], ["merge_method", "squash"]] }])
       assert.include(textOf(reply), "Merged o/r#2 (squash)")
       assert.include(textOf(reply), "Merge commit ffff000")
@@ -239,26 +268,84 @@ describe("merge_pr", () => {
       })
     }))
 
-  it.effect("uses the given method without reading the repository", () =>
+  it.effect("uses the named method when it is allowed", () =>
     Effect.gen(function*() {
       const calls: Array<GhCall> = []
-      yield* run({ action: "merge_pr", id: 2, expectedHeadSha: SHA, method: "rebase" }, {
-        [`${BASE}/issues/2`]: { title: "t", state: "open", html_url: URL2, user: null, created_at: "2026-01-01T00:00:00Z", body: null, pull_request: {} },
-        [`${BASE}/pulls/2`]: pull(),
-        "PUT /repos/o/r/pulls/2/merge": { sha: "f", merged: true, message: "" }
-      }, calls)
+      yield* run({ action: "merge_pr", expectedHeadSha: SHA, method: "rebase" }, { ...MERGEABLE, "PUT /repos/o/r/pulls/2/merge": MERGED }, calls)
       assert.deepStrictEqual(writesOf(calls), [{ route: "PUT /repos/o/r/pulls/2/merge", fields: [["sha", SHA], ["merge_method", "rebase"]] }])
-      assert.isFalse(calls.some((c) => c.args.at(-1) === BASE))
+    }))
+
+  it.effect("refuses a method the repository or its branch rules do not allow, naming the allowed ones and the default", () =>
+    Effect.gen(function*() {
+      const calls: Array<GhCall> = []
+      const error = failureOf(yield* Effect.exit(run({ action: "merge_pr", expectedHeadSha: SHA, method: "merge" }, MERGEABLE, calls)))
+      assert.instanceOf(error, InvalidRequest)
+      assert.include(error.message, "o/r#2 cannot be merged with merge: allowed are squash (default), rebase")
+      assert.include(error.message, "repository settings turn off merge commits")
+      assert.include(error.message, "Nothing was changed")
+      assert.deepStrictEqual(writesOf(calls), [])
+    }))
+
+  it.effect("refuses when settings and rules leave no method", () =>
+    Effect.gen(function*() {
+      const calls: Array<GhCall> = []
+      const routes = { ...MERGEABLE, [RULES]: [{ type: "pull_request", parameters: { allowed_merge_methods: ["merge"] } }] }
+      const error = failureOf(yield* Effect.exit(run({ action: "merge_pr", expectedHeadSha: SHA }, routes, calls)))
+      assert.include(error.message, "no merge method is allowed on o/r#2")
+      assert.deepStrictEqual(writesOf(calls), [])
+    }))
+
+  it.effect("adds the PR to the merge queue when its base branch has one, instead of merging directly", () =>
+    Effect.gen(function*() {
+      const calls: Array<GhCall> = []
+      const routes = { ...MERGEABLE, [RULES]: [{ type: "merge_queue" }] }
+      const reply = yield* run({ action: "merge_pr", expectedHeadSha: SHA, method: "rebase" }, routes, calls)
+      assert.deepStrictEqual(writesOf(calls), [{ route: "graphql", fields: [["id", "PR_node2"], ["oid", SHA]] }])
+      assert.include(calls.find((c) => c.effect === "write")?.args.join(" "), "enqueuePullRequest")
+      assert.include(textOf(reply), "Added o/r#2 to the merge queue for main at a1b2c3d, position 3")
+      assert.include(textOf(reply), "the queue merges with its own method; rebase was not used")
+      assert.strictEqual(reply.details?.["isQueued"], true)
+    }))
+
+  it.effect("on a queued branch, auto-merge names no method: the queue picks it", () =>
+    Effect.gen(function*() {
+      const calls: Array<GhCall> = []
+      const reply = yield* run({ action: "merge_pr", expectedHeadSha: SHA, auto: true }, { ...MERGEABLE, graphql: mergeGraphql({ pullRequest: { isMergeQueueEnabled: true } }) }, calls)
+      assert.deepStrictEqual(writesOf(calls), [{ route: "graphql", fields: [["id", "PR_node2"], ["oid", SHA]] }])
+      assert.include(textOf(reply), "It joins the merge queue for main when the required checks and reviews pass")
     }))
 
   it.effect("enables auto-merge through GraphQL at the head it checked", () =>
     Effect.gen(function*() {
       const calls: Array<GhCall> = []
-      const reply = yield* run({ action: "merge_pr", expectedHeadSha: SHA, auto: true, method: "merge" }, { ...ON_PR2, graphql: {} }, calls)
-      assert.deepStrictEqual(writesOf(calls), [{ route: "graphql", fields: [["id", "PR_node2"], ["method", "MERGE"], ["oid", SHA]] }])
+      const reply = yield* run({ action: "merge_pr", expectedHeadSha: SHA, auto: true, method: "squash" }, MERGEABLE, calls)
+      assert.deepStrictEqual(writesOf(calls), [{ route: "graphql", fields: [["id", "PR_node2"], ["method", "SQUASH"], ["oid", SHA]] }])
       assert.include(textOf(reply), "GitHub merges it when the required checks and reviews pass")
       assert.deepStrictEqual(reply.details?.["isMerged"], false)
       assert.deepStrictEqual(reply.details?.["isAuto"], true)
+    }))
+
+  it.effect("refuses auto-merge when the repository turns it off", () =>
+    Effect.gen(function*() {
+      const calls: Array<GhCall> = []
+      const error = failureOf(yield* Effect.exit(run({ action: "merge_pr", expectedHeadSha: SHA, auto: true }, { ...MERGEABLE, graphql: mergeGraphql({ autoMergeAllowed: false }) }, calls)))
+      assert.include(error.message, "auto-merge is turned off in o/r's settings")
+      assert.deepStrictEqual(writesOf(calls), [])
+    }))
+
+  it.effect("refuses a draft, pointing at update_pr ready", () =>
+    Effect.gen(function*() {
+      const calls: Array<GhCall> = []
+      const error = failureOf(yield* Effect.exit(run({ action: "merge_pr", expectedHeadSha: SHA }, { ...MERGEABLE, [`${BASE}/pulls/2`]: pull({ draft: true }) }, calls)))
+      assert.include(error.message, "o/r#2 is a draft")
+      assert.include(error.message, "github_write update_pr with ready: true")
+      assert.deepStrictEqual(writesOf(calls), [])
+    }))
+
+  it.effect("says when GitHub deletes the head branch after the merge", () =>
+    Effect.gen(function*() {
+      const reply = yield* run({ action: "merge_pr", expectedHeadSha: SHA }, { ...MERGEABLE, graphql: mergeGraphql({ deleteBranchOnMerge: true }), "PUT /repos/o/r/pulls/2/merge": MERGED })
+      assert.include(textOf(reply), "GitHub deletes the head branch feature")
     }))
 
   it.effect("requires expectedHeadSha, pointing at pr_overview", () =>

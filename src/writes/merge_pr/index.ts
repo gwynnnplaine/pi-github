@@ -1,12 +1,17 @@
-/** merge_pr: merges a PR now, or turns on auto-merge, only if its head is the one the caller read. */
+/**
+ * merge_pr: merges a PR now, adds it to its merge queue, or turns on
+ * auto-merge, only if its head is the one the caller read and only with a
+ * method the repository and its base branch's rules allow.
+ */
 import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import { absurd } from "effect/Function"
-import type { WriteParams } from "../../spec.ts"
+import type { AnyActionName, WriteParams } from "../../spec.ts"
 import { defineAction, InvalidRequest, parsePull, pullNumberOf, reply } from "../../actions/action.ts"
-import { graphql, restSend } from "../../github/gh.ts"
-import { type MergeMethod, parseHeadSha, readPull, readRepoSettings, requireHead } from "../../github/pullWrite.ts"
+import { graphql, restSend, UnexpectedResponse } from "../../github/gh.ts"
+import { fetchMergePolicy, type MergeMethod, type MergePolicy } from "../../github/mergePolicy.ts"
+import { parseHeadSha, readPull, requireHead, type WritablePull } from "../../github/pullWrite.ts"
 import { slug } from "../../github/repo.ts"
 
 interface Request {
@@ -21,6 +26,16 @@ const Merged = Schema.Struct({ sha: Schema.String, merged: Schema.Boolean, messa
 const AUTO_MERGE =
   "mutation($id: ID!, $method: PullRequestMergeMethod!, $oid: GitObjectID!) { enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $oid }) { pullRequest { number } } }"
 
+/** On a queued branch the queue picks the method, so auto-merge names none. */
+const AUTO_MERGE_QUEUED =
+  "mutation($id: ID!, $oid: GitObjectID!) { enablePullRequestAutoMerge(input: { pullRequestId: $id, expectedHeadOid: $oid }) { pullRequest { number } } }"
+
+const ENQUEUE = "mutation($id: ID!, $oid: GitObjectID!) { enqueuePullRequest(input: { pullRequestId: $id, expectedHeadOid: $oid }) { mergeQueueEntry { position } } }"
+
+const Enqueued = Schema.Struct({
+  data: Schema.Struct({ enqueuePullRequest: Schema.NullOr(Schema.Struct({ mergeQueueEntry: Schema.NullOr(Schema.Struct({ position: Schema.Int })) })) })
+})
+
 const graphqlMethod = (method: MergeMethod): "MERGE" | "SQUASH" | "REBASE" => {
   switch (method) {
     case "merge":
@@ -33,6 +48,31 @@ const graphqlMethod = (method: MergeMethod): "MERGE" | "SQUASH" | "REBASE" => {
       return absurd(method)
   }
 }
+
+const allowedText = (policy: MergePolicy): string => {
+  const methods = policy.allowed.map((m) => (m === policy.defaultMethod ? `${m} (default)` : m)).join(", ")
+  return policy.limits.length === 0 ? methods : `${methods} (${policy.limits.join("; ")})`
+}
+
+/** The method to merge with: the one asked for when allowed, else the policy's default. */
+const methodOf = (request: Request, policy: MergePolicy, pr: WritablePull, repo: string, action: AnyActionName) => {
+  if (policy.defaultMethod === undefined) {
+    return Effect.fail(new InvalidRequest({
+      action,
+      reason: `no merge method is allowed on ${repo}#${pr.number} into ${pr.baseRef} (${policy.limits.join("; ")}). Ask a repository admin to allow one. Nothing was changed.`
+    }))
+  }
+  if (request.method === undefined) return Effect.succeed(policy.defaultMethod)
+  return policy.allowed.includes(request.method)
+    ? Effect.succeed(request.method)
+    : Effect.fail(new InvalidRequest({
+      action,
+      reason: `${repo}#${pr.number} cannot be merged with ${request.method}: allowed are ${allowedText(policy)}. Pass one of those as method, or leave it out for the default. Nothing was changed.`
+    }))
+}
+
+const afterMerge = (policy: MergePolicy, pr: WritablePull): string =>
+  policy.isBranchDeletedOnMerge ? `\nGitHub deletes the head branch ${pr.headRef} after the merge.` : ""
 
 export default defineAction<Request, WriteParams>({
   parse: (params) =>
@@ -47,22 +87,50 @@ export default defineAction<Request, WriteParams>({
     if (pr.state !== "open") {
       return yield* new InvalidRequest({ action: call.action, reason: `${repo}#${number} is ${pr.state}, not open, so it cannot be merged: ${pr.url}. Nothing was changed.` })
     }
+    if (pr.isDraft) {
+      return yield* new InvalidRequest({
+        action: call.action,
+        reason: `${repo}#${number} is a draft, so it cannot be merged: mark it ready with github_write update_pr with ready: true, then merge. Nothing was changed.`
+      })
+    }
     yield* requireHead(call.action, call.repo, pr, request.expectedHeadSha)
-    const method = request.method ?? (yield* readRepoSettings(call.action, call.repo)).defaultMethod
+    const policy = yield* fetchMergePolicy(call.action, call.repo, number, pr.baseRef)
+    if (policy === undefined) return yield* new UnexpectedResponse({ operation: call.action, reason: `GraphQL found no repository ${repo} after REST read its PR #${number}` })
+    const shared = { repo, number, url: pr.url, headSha: pr.headSha }
+    if (request.isAuto && !policy.isAutoMergeAllowed) {
+      return yield* new InvalidRequest({
+        action: call.action,
+        reason: `auto-merge is turned off in ${repo}'s settings, so ${repo}#${number} cannot wait for its checks: merge it once they pass, or ask an admin to allow auto-merge. Nothing was changed.`
+      })
+    }
+    if (policy.isQueue) {
+      const ignored = request.method === undefined ? "" : `; ${request.method} was not used`
+      if (request.isAuto) {
+        yield* graphql(call.action, AUTO_MERGE_QUEUED, { id: pr.nodeId, oid: pr.headSha }, Schema.Unknown, "write")
+        return reply(
+          `Enabled auto-merge on ${repo}#${number} at ${pr.headSha.slice(0, 7)}: ${pr.url}\nIt joins the merge queue for ${pr.baseRef} when the required checks and reviews pass; the queue merges with its own method${ignored}.`,
+          { ...shared, method: null, isAuto: true, isQueued: false, isMerged: false }
+        )
+      }
+      const queued = yield* graphql(call.action, ENQUEUE, { id: pr.nodeId, oid: pr.headSha }, Enqueued, "write")
+      const position = queued.data.enqueuePullRequest?.mergeQueueEntry?.position
+      return reply(
+        `Added ${repo}#${number} to the merge queue for ${pr.baseRef} at ${pr.headSha.slice(0, 7)}${position === undefined ? "" : `, position ${position}`}: ${pr.url}\nThe queue tests and merges it; the queue merges with its own method${ignored}. Nothing is merged yet.`,
+        { ...shared, method: null, isAuto: false, isQueued: true, isMerged: false }
+      )
+    }
+    const method = yield* methodOf(request, policy, pr, repo, call.action)
     if (request.isAuto) {
       yield* graphql(call.action, AUTO_MERGE, { id: pr.nodeId, method: graphqlMethod(method), oid: pr.headSha }, Schema.Unknown, "write")
       return reply(
-        `Enabled auto-merge (${method}) on ${repo}#${number} at ${pr.headSha.slice(0, 7)}: ${pr.url}\nGitHub merges it when the required checks and reviews pass; nothing is merged yet.`,
-        { repo, number, url: pr.url, method, headSha: pr.headSha, isAuto: true, isMerged: false }
+        `Enabled auto-merge (${method}) on ${repo}#${number} at ${pr.headSha.slice(0, 7)}: ${pr.url}\nGitHub merges it when the required checks and reviews pass; nothing is merged yet.${afterMerge(policy, pr)}`,
+        { ...shared, method, isAuto: true, isMerged: false }
       )
     }
     const merged = yield* restSend(call.action, "PUT", `/repos/${repo}/pulls/${number}/merge`, [["sha", pr.headSha], ["merge_method", method]], Merged)
-    return reply(`Merged ${repo}#${number} (${method}) at ${pr.headSha.slice(0, 7)}: ${pr.url}\nMerge commit ${merged.sha}.`, {
-      repo,
-      number,
-      url: pr.url,
+    return reply(`Merged ${repo}#${number} (${method}) at ${pr.headSha.slice(0, 7)}: ${pr.url}\nMerge commit ${merged.sha}.${afterMerge(policy, pr)}`, {
+      ...shared,
       method,
-      headSha: pr.headSha,
       mergeSha: merged.sha,
       isAuto: false,
       isMerged: merged.merged
