@@ -1,6 +1,6 @@
 {
   "name": "@gwynnnplaine/pi-github",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Read GitHub issues, PRs, diffs, checks & code from inside Pi \u2014 via the gh CLI. Chronological markdown, image extraction, PR review workflows.",
   "author": "Maria <maria@kuuro.net>",
   "license": "MIT",
