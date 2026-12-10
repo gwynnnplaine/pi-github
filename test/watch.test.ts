@@ -26,6 +26,8 @@ const run = (id: number, name: string, conclusion: string | null) => ({
 interface World {
   state: string
   runs: Array<ReturnType<typeof run>>
+  /** Commit statuses on the head, as the combined status lists them. */
+  statuses: Array<{ readonly id: number; readonly context: string; readonly state: string; readonly description: string | null; readonly target_url: string | null }>
   /** What `gh event listen` does: wait for an event for this long, time out, or refuse. */
   listen: { readonly kind: "EventAfter"; readonly ms: number } | { readonly kind: "Refuse"; readonly stderr: string }
   readonly calls: Array<ReadonlyArray<string>>
@@ -57,6 +59,7 @@ const ghOf = (world: World) =>
         }))
       }
       if (path.includes("/check-runs")) return Effect.succeed(JSON.stringify([{ check_runs: world.runs }]))
+      if (path.includes(`/commits/${SHA}/status`)) return Effect.succeed(JSON.stringify([{ statuses: world.statuses }]))
       if (path.endsWith("/logs")) return Effect.succeed("2026-01-01T00:00:00.0000000Z boom\n2026-01-01T00:00:00.0000000Z ##[error]tests failed\n")
       return Effect.fail(fail(`no route for ${args.join(" ")}`))
     }
@@ -77,7 +80,7 @@ const layerOf = (world: World, sent: Sent) =>
     })))
   )
 
-const worldOf = (listen: World["listen"]): World => ({ state: "open", runs: [run(11, "build", null)], listen, calls: [] })
+const worldOf = (listen: World["listen"]): World => ({ state: "open", runs: [run(11, "build", null)], statuses: [], listen, calls: [] })
 
 const reads = (world: World) => world.calls.filter((args) => (args.at(-1) ?? "").endsWith("/pulls/2")).length
 
@@ -127,6 +130,23 @@ describe("Watches", () => {
       const report = sent.messages.find((m) => m.details["number"] === 2)
       assert.include(report?.text, "CI passed on o/r#2")
       assert.include(report?.text, "events unavailable: HTTP 403: Event subscriptions are not enabled for this account")
+    }))
+
+  it.effect("waits for a pending commit status and reports it failing, though every check run passed", () =>
+    Effect.gen(function*() {
+      const world = worldOf({ kind: "EventAfter", ms: 2 * MAX_WATCH_MS })
+      world.runs = [run(11, "build", "success")]
+      world.statuses = [{ id: 4, context: "PR", state: "pending", description: null, target_url: "https://reports.example/PR=2" }]
+      const sent: Sent = { entries: [], messages: [] }
+      yield* Effect.gen(function*() {
+        yield* (yield* Watches).start(TARGET)
+        yield* advance(5 * 60_000)
+        assert.lengthOf(sent.messages, 0)
+        world.statuses = [{ ...world.statuses[0]!, state: "failure" }]
+        yield* advance(60_000)
+      }).pipe(Effect.provide(layerOf(world, sent)))
+      assert.include(sent.messages[0]?.text, "CI failed on o/r#2 at a1b2c3d: 1 failed, 1 passed")
+      assert.include(sent.messages[0]?.text, "## PR (commit status: failure) https://reports.example/PR=2")
     }))
 
   it.effect("ends when the PR is merged during the watch", () =>

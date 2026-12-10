@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+- Commit statuses (the Statuses API) count as checks next to check runs ([#1](https://github.com/gwynnnplaine/pi-github/issues/1)). `pr_overview`, `list_pr_checks`, `get_check_log` and `watch_checks` used to miss them, so a PR blocked by a failing status could look green. A status shows as `commit status: <state>` with its description and link; `failure` and `error` count as failed, `pending` as running.
+- `get_check_log` says a status keeps no log on GitHub and links to it. `rerun_checks` re-runs the failing check runs and names each failing status with the link to re-run it where it was set; asked for a status by name, it refuses and changes nothing.
+- `watch_checks` checks every 30 s while a status is pending, since GitHub sends no event when one changes.
+- The bash guard lets `--help` through: `gh event listen --help` is no longer blocked.
+
 ## [0.6.0] - 2026-12-08
 
 - `merge_pr` checks the method against what the repository allows and what the base branch's rules allow (allowed methods, linear history), so a repo that allows only squash is no longer sent a merge commit. Without `method` it uses GitHub's suggested method, else the first allowed one. These settings are now read through GraphQL, which shows them to anyone who can read the repo; the REST API shows them to admins only, which made the default wrong on other people's repos.

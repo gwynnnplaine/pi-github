@@ -1,5 +1,6 @@
 /** Pull request reads: the PR itself, its files, commits, check runs and reviews. */
 import * as Effect from "effect/Effect"
+import { absurd } from "effect/Function"
 import * as Schema from "effect/Schema"
 import { Gh, graphql, restAll, restAllPages, restGet } from "./gh.ts"
 import type { Repo } from "./repo.ts"
@@ -155,7 +156,9 @@ const CheckRunsJson = Schema.Struct({
 /** Where a check stands, worst first: what a reader looks at to see why CI is red. */
 export type Outcome = "failed" | "running" | "passed" | "skipped"
 
-export interface Check {
+/** A check run (the Checks API): an app ran it, so it may have a log and can be re-run. */
+export interface CheckRun {
+  readonly kind: "run"
   /** The check run id; for a GitHub Actions check it is also the job id (logs, re-runs). */
   readonly id: number
   /** The app that ran it, such as `github-actions`; `undefined` when GitHub does not say. */
@@ -166,6 +169,20 @@ export interface Check {
   readonly detail: string
   readonly url: string | undefined
 }
+
+/** A commit status (the Statuses API): a state some service set on the commit, with no log or re-run on GitHub. */
+export interface CommitStatus {
+  readonly kind: "status"
+  /** The status context, such as `ci/jenkins`. */
+  readonly name: string
+  readonly outcome: Outcome
+  /** `commit status: <state>`, then the description the service gave. */
+  readonly detail: string
+  readonly url: string | undefined
+}
+
+/** Anything that reports on a commit. Logs and re-runs take a `CheckRun` only, so a status cannot reach them. */
+export type Check = CheckRun | CommitStatus
 
 const FAILED = new Set(["failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale"])
 const SKIPPED = new Set(["skipped", "neutral"])
@@ -179,22 +196,60 @@ export const outcomeOf = (status: string, conclusion: string | null): Outcome =>
 
 export const OUTCOME_ORDER: ReadonlyArray<Outcome> = ["failed", "running", "passed", "skipped"]
 
-/** Every check run on `sha`, worst outcome first. */
+/** The combined status: the latest status per context. */
+const CombinedStatusJson = Schema.Struct({
+  statuses: Schema.Array(Schema.Struct({
+    context: Schema.String,
+    state: Schema.Literals(["error", "failure", "pending", "success"]),
+    description: Schema.NullOr(Schema.String),
+    target_url: Schema.NullOr(Schema.String)
+  }))
+})
+
+type StatusState = (typeof CombinedStatusJson.Type)["statuses"][number]["state"]
+
+const statusOutcomeOf = (state: StatusState): Outcome => {
+  switch (state) {
+    case "error":
+    case "failure":
+      return "failed"
+    case "pending":
+      return "running"
+    case "success":
+      return "passed"
+    default:
+      return absurd(state)
+  }
+}
+
+/**
+ * Everything that reports on `sha`, worst outcome first: its check runs and
+ * its commit statuses, read in parallel. The one place a `Check` is built, so
+ * no reader sees one kind without the other.
+ */
 export const fetchChecks = (operation: string, repo: Repo, sha: string) =>
-  restAllPages(operation, `${base(repo)}/commits/${sha}/check-runs`, CheckRunsJson).pipe(
-    Effect.map((pages) =>
-      pages
-        .flatMap((page) => page.check_runs)
-        .map((run): Check => ({
-          id: run.id,
-          app: run.app?.slug,
-          name: run.name,
-          outcome: outcomeOf(run.status, run.conclusion),
-          detail: run.conclusion === null ? run.status : run.conclusion,
-          url: run.html_url ?? undefined
-        }))
-        .toSorted((a, b) => OUTCOME_ORDER.indexOf(a.outcome) - OUTCOME_ORDER.indexOf(b.outcome) || a.name.localeCompare(b.name))
-    )
+  Effect.all([
+    restAllPages(operation, `${base(repo)}/commits/${sha}/check-runs`, CheckRunsJson),
+    restAllPages(operation, `${base(repo)}/commits/${sha}/status`, CombinedStatusJson)
+  ], { concurrency: 2 }).pipe(
+    Effect.map(([runPages, statusPages]): ReadonlyArray<Check> => [
+      ...runPages.flatMap((page) => page.check_runs).map((run): CheckRun => ({
+        kind: "run",
+        id: run.id,
+        app: run.app?.slug,
+        name: run.name,
+        outcome: outcomeOf(run.status, run.conclusion),
+        detail: run.conclusion === null ? run.status : run.conclusion,
+        url: run.html_url ?? undefined
+      })),
+      ...statusPages.flatMap((page) => page.statuses).map((status): CommitStatus => ({
+        kind: "status",
+        name: status.context,
+        outcome: statusOutcomeOf(status.state),
+        detail: `commit status: ${status.state}${status.description === null || status.description === "" ? "" : `, ${status.description}`}`,
+        url: status.target_url === null || status.target_url === "" ? undefined : status.target_url
+      }))
+    ].toSorted((a, b) => OUTCOME_ORDER.indexOf(a.outcome) - OUTCOME_ORDER.indexOf(b.outcome) || a.name.localeCompare(b.name)))
   )
 
 const ReviewJson = Schema.Struct({ state: Schema.String, user: Schema.NullOr(Schema.Struct({ login: Schema.String })) })
@@ -256,8 +311,8 @@ export const fetchReviewComments = (operation: string, repo: Repo, number: numbe
  * to it. Logs carry terminal colour codes, which gh refuses to print without
  * `--allow-escape-sequences`; callers strip them before showing the text.
  */
-export const fetchJobLog = (operation: string, repo: Repo, jobId: number) =>
-  Effect.flatMap(Gh, (gh) => gh.run(operation, ["api", "--allow-escape-sequences", `${base(repo)}/actions/jobs/${jobId}/logs`]))
+export const fetchJobLog = (operation: string, repo: Repo, run: CheckRun) =>
+  Effect.flatMap(Gh, (gh) => gh.run(operation, ["api", "--allow-escape-sequences", `${base(repo)}/actions/jobs/${run.id}/logs`]))
 
 const MergeStateJson = Schema.Struct({
   data: Schema.Struct({

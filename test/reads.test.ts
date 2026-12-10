@@ -51,6 +51,7 @@ const base: Routes = {
   [`${BASE}/pulls/2/files`]: [{ filename: "a.ts", status: "modified", additions: 3, deletions: 1 }],
   [`${BASE}/pulls/2/reviews`]: [],
   [`${BASE}/commits/${SHA}/check-runs`]: { check_runs: [] },
+  [`${BASE}/commits/${SHA}/status`]: { statuses: [] },
   [`${BASE}/compare/main...o:feature`]: { behind_by: 4 },
   graphql: mergeState({}, [true, false, false])
 }
@@ -279,8 +280,8 @@ const RUNS = [checkRun(11, "build", "failure"), checkRun(12, "lint", "success"),
 const stamped = (lines: ReadonlyArray<string>) => lines.map((l, i) => `2026-04-01T10:00:${String(i % 60).padStart(2, "0")}.1234567Z ${l}`).join("\n")
 
 /** `run` with raw-text routes for job logs: the table fake answers JSON only. */
-const runWithLogs = (params: GithubParams, logs: Readonly<Record<number, string | GhFailed>>, runs: ReadonlyArray<unknown> = RUNS) => {
-  const routes: Routes = { ...base, [`${BASE}/commits/${SHA}/check-runs`]: { check_runs: runs } }
+const runWithLogs = (params: GithubParams, logs: Readonly<Record<number, string | GhFailed>>, runs: ReadonlyArray<unknown> = RUNS, statuses: ReadonlyArray<unknown> = []) => {
+  const routes: Routes = { ...base, [`${BASE}/commits/${SHA}/check-runs`]: { check_runs: runs }, [`${BASE}/commits/${SHA}/status`]: { statuses } }
   const json = fakeGh(routes, [])
   const gh = Gh.of({
     run: (operation, args, effect) => {
@@ -303,6 +304,44 @@ const runWithLogs = (params: GithubParams, logs: Readonly<Record<number, string 
   )
   return ACTIONS[params.action]({ action: params.action, params, repo: REPO, cwd: "/work" }).pipe(Effect.provide(layer))
 }
+
+/** A commit status (the Statuses API), as GitHub's combined status lists it. */
+const commitStatus = (id: number, context: string, state: string, description: string | null = null, target_url: string | null = null) => ({ id, context, state, description, target_url })
+
+/** ClickHouse/ClickHouse#137068's statuses at fd9f2f4: two failing gates that check runs never show. */
+const STATUSES = [
+  commitStatus(1, "license/cla", "success", "Contributor License Agreement is signed.", "https://cla-assistant.io/o/r?pullRequest=2"),
+  commitStatus(2, "CH Inc sync", "pending", "GitHub doesn't know if the PR is mergeable"),
+  commitStatus(3, "Mergeable Check", "failure", "Failed: 2", ""),
+  commitStatus(4, "PR", "failure", "", "https://reports.example/PR=2")
+]
+
+describe("commit statuses", () => {
+  const routes: Routes = { [`${BASE}/commits/${SHA}/check-runs`]: { check_runs: RUNS }, [`${BASE}/commits/${SHA}/status`]: { statuses: STATUSES } }
+
+  it.effect("list_pr_checks lists them next to the check runs, marked as commit statuses", () =>
+    Effect.gen(function*() {
+      const out = textOf(yield* run({ action: "list_pr_checks", id: 2 }, routes))
+      assert.include(out, ": 8 (5 failed, 1 running, 2 passed)")
+      assert.include(out, "- failed: Mergeable Check (commit status: failure, Failed: 2)\n")
+      assert.include(out, "- failed: PR (commit status: failure) https://reports.example/PR=2")
+      assert.include(out, "- running: CH Inc sync (commit status: pending, GitHub doesn't know if the PR is mergeable)")
+    }))
+
+  it.effect("pr_overview counts them and names the failing ones", () =>
+    Effect.gen(function*() {
+      const out = textOf(yield* run({ action: "pr_overview", id: 2 }, routes))
+      assert.include(out, "- 5 failed, 1 running, 2 passed")
+      assert.include(out, "- failed: Mergeable Check (commit status: failure, Failed: 2)")
+    }))
+
+  it.effect("get_check_log says a status has no log here and links to it", () =>
+    Effect.gen(function*() {
+      const reply = yield* runWithLogs({ action: "get_check_log", id: 2, check: "pr" }, {}, RUNS, STATUSES)
+      assert.include(textOf(reply), "## PR (commit status: failure) https://reports.example/PR=2\nNo log from here: it is a commit status, which keeps no log on GitHub. See https://reports.example/PR=2")
+      assert.deepStrictEqual(reply.details?.["checks"], [{ kind: "status", id: null, name: "PR", app: null, url: "https://reports.example/PR=2", hasLog: false }])
+    }))
+})
 
 describe("get_check_log", () => {
   it.effect("reads a log with terminal colours and prints it without escape codes", () =>

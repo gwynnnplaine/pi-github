@@ -502,18 +502,24 @@ const checkRun = (id: number, name: string, app: string, conclusion: string | nu
   started_at: null,
   completed_at: null
 })
+/** The check runs and commit statuses on PR #2's head. */
+const withChecks = (runs: unknown, statuses: ReadonlyArray<unknown> = []): Routes => ({
+  [`${BASE}/commits/${SHA}/check-runs`]: runs,
+  [`${BASE}/commits/${SHA}/status`]: { statuses }
+})
+
 describe("rerun_checks", () => {
-  const CHECKS = `${BASE}/commits/${SHA}/check-runs`
   const checks = {
     check_runs: [checkRun(11, "build", "github-actions", "failure"), checkRun(12, "lint", "github-actions", "success"), checkRun(13, "codecov", "codecov", "timed_out")]
   }
+  const prStatus = { id: 4, context: "PR", state: "failure", description: null, target_url: "https://reports.example/PR=2" }
 
   it.effect("re-runs each failing check through the endpoint of its app", () =>
     Effect.gen(function*() {
       const calls: Array<GhCall> = []
       const reply = yield* run({ action: "rerun_checks" }, {
         ...ON_PR2,
-        [CHECKS]: checks,
+        ...withChecks(checks),
         "POST /repos/o/r/actions/jobs/11/rerun": {},
         "POST /repos/o/r/check-runs/13/rerequest": {}
       }, calls)
@@ -521,21 +527,43 @@ describe("rerun_checks", () => {
         { route: "POST /repos/o/r/actions/jobs/11/rerun", fields: [] },
         { route: "POST /repos/o/r/check-runs/13/rerequest", fields: [] }
       ])
-      assert.deepStrictEqual(reply.details, { repo: "o/r", number: 2, url: URL2, headSha: SHA, rerun: ["build", "codecov"] })
+      assert.deepStrictEqual(reply.details, { repo: "o/r", number: 2, url: URL2, headSha: SHA, rerun: ["build", "codecov"], notRerun: [] })
       assert.include(textOf(reply), "Re-ran 2 checks")
+    }))
+
+  it.effect("re-runs the failing check runs and names a failing commit status it cannot re-run", () =>
+    Effect.gen(function*() {
+      const calls: Array<GhCall> = []
+      const reply = yield* run({ action: "rerun_checks" }, {
+        ...ON_PR2,
+        ...withChecks({ check_runs: [checkRun(11, "build", "github-actions", "failure")] }, [prStatus]),
+        "POST /repos/o/r/actions/jobs/11/rerun": {}
+      }, calls)
+      assert.deepStrictEqual(writesOf(calls), [{ route: "POST /repos/o/r/actions/jobs/11/rerun", fields: [] }])
+      assert.include(textOf(reply), "Not re-run: PR is a commit status, set by whatever reports it; re-run it there: https://reports.example/PR=2")
+      assert.deepStrictEqual(reply.details?.["notRerun"], ["PR"])
+    }))
+
+  it.effect("refuses a named commit status, changing nothing", () =>
+    Effect.gen(function*() {
+      const calls: Array<GhCall> = []
+      const error = failureOf(yield* Effect.exit(run({ action: "rerun_checks", check: "pr" }, { ...ON_PR2, ...withChecks(checks, [prStatus]) }, calls)))
+      assert.instanceOf(error, InvalidRequest)
+      assert.include(error.message, "PR is a commit status, set by whatever reports it; re-run it there: https://reports.example/PR=2. Nothing was changed.")
+      assert.deepStrictEqual(writesOf(calls), [])
     }))
 
   it.effect("re-runs the named check, ignoring case, even when it passed", () =>
     Effect.gen(function*() {
       const calls: Array<GhCall> = []
-      const reply = yield* run({ action: "rerun_checks", check: "LINT" }, { ...ON_PR2, [CHECKS]: checks, "POST /repos/o/r/actions/jobs/12/rerun": {} }, calls)
+      const reply = yield* run({ action: "rerun_checks", check: "LINT" }, { ...ON_PR2, ...withChecks(checks), "POST /repos/o/r/actions/jobs/12/rerun": {} }, calls)
       assert.deepStrictEqual(reply.details?.["rerun"], ["lint"])
       assert.lengthOf(writesOf(calls), 1)
     }))
 
   it.effect("lists the check names when the named one is absent", () =>
     Effect.gen(function*() {
-      const error = failureOf(yield* Effect.exit(run({ action: "rerun_checks", check: "deploy" }, { ...ON_PR2, [CHECKS]: checks })))
+      const error = failureOf(yield* Effect.exit(run({ action: "rerun_checks", check: "deploy" }, { ...ON_PR2, ...withChecks(checks) })))
       assert.instanceOf(error, NotFound)
       assert.include(error.message, "build, codecov, lint")
     }))
@@ -544,7 +572,7 @@ describe("rerun_checks", () => {
     Effect.gen(function*() {
       const error = failureOf(yield* Effect.exit(run({ action: "rerun_checks" }, {
         ...ON_PR2,
-        [CHECKS]: checks,
+        ...withChecks(checks),
         "POST /repos/o/r/actions/jobs/11/rerun": refused("gh: Forbidden (HTTP 403) Must have admin rights"),
         "POST /repos/o/r/check-runs/13/rerequest": {}
       })))
@@ -557,7 +585,7 @@ describe("rerun_checks", () => {
   it.effect("says so and changes nothing when no check is failing", () =>
     Effect.gen(function*() {
       const calls: Array<GhCall> = []
-      const reply = yield* run({ action: "rerun_checks" }, { ...ON_PR2, [CHECKS]: { check_runs: [checkRun(12, "lint", "github-actions", "success")] } }, calls)
+      const reply = yield* run({ action: "rerun_checks" }, { ...ON_PR2, ...withChecks({ check_runs: [checkRun(12, "lint", "github-actions", "success")] }) }, calls)
       assert.include(textOf(reply), "No failing checks")
       assert.deepStrictEqual(writesOf(calls), [])
     }))

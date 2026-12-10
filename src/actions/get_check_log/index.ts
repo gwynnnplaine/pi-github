@@ -30,10 +30,10 @@ export default defineAction<CheckLogRequest>({
         return yield* new NotFound({
           action: call.action,
           what: `check "${request.check}" on ${at}`,
-          hint: checks.length === 0 ? "The commit has no check runs." : `Its checks are: ${checks.map((c) => c.name).join(", ")}.`
+          hint: checks.length === 0 ? "The commit has no checks or statuses." : `Its checks are: ${checks.map((c) => c.name).join(", ")}.`
         })
       }
-      const text = checks.length === 0 ? `No check runs on ${at}, so nothing failed.` : `No check failed on ${at}: ${checks.length} checks (${countsOf(checks)}).`
+      const text = checks.length === 0 ? `No checks or statuses on ${at}, so nothing failed.` : `No check failed on ${at}: ${checks.length} checks (${countsOf(checks)}).`
       return reply(text, { repo: slug(call.repo), number, headSha: pr.headSha, checks: checks.length, logs: 0 })
     }
     const title = `# Check logs on ${at}: ${wanted.length} of ${checks.length} checks, last ${request.tailLines} lines each`
@@ -42,7 +42,14 @@ export default defineAction<CheckLogRequest>({
       repo: slug(call.repo),
       number,
       headSha: pr.headSha,
-      checks: wanted.map((c) => ({ id: c.id, name: c.name, app: c.app ?? null, url: c.url ?? null, hasLog: logged.has(c.id) }))
+      checks: wanted.map((c) => ({
+        kind: c.kind,
+        id: c.kind === "run" ? c.id : null,
+        name: c.name,
+        app: c.kind === "run" ? c.app ?? null : null,
+        url: c.url ?? null,
+        hasLog: logged.has(c)
+      }))
     })
   })
 })

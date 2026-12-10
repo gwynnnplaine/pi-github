@@ -55,7 +55,7 @@ Each call takes an `action`. Lists come a page at a time (see [Paging](#paging))
 | `list_pr_commits` | Commits, oldest first. |
 | `get_pr_commit` | One commit's message and diff. |
 | `list_review_comments` | Review threads with their ids, and whether each is resolved or outdated. |
-| `list_pr_checks` | CI checks, failures first. |
+| `list_pr_checks` | CI checks, failures first: check runs and commit statuses (the older Statuses API some services still use). |
 | `get_check_log` | The log of each failing GitHub Actions check, cut to end at its last error. |
 | `watch_checks` | Waits for CI in the background. See [Watching CI](#watching-ci). |
 
@@ -77,7 +77,7 @@ Each call takes an `action`. Lists come a page at a time (see [Paging](#paging))
 | `update_pr` | Changes title or body, closes or reopens, marks ready or draft, adds or removes labels, requests reviewers. |
 | `merge_pr` | Merges now, or turns on auto-merge with `auto`. Uses only a method the repo and the base branch's rules allow; without `method` it takes GitHub's suggested one. On a branch with a merge queue it adds the PR to the queue. |
 | `review_pr` | Approves, requests changes or comments, with optional comments on lines. |
-| `rerun_checks` | Re-runs the failed checks, or one named check. |
+| `rerun_checks` | Re-runs the failed checks, or one named check. A commit status can only be re-run by the service that set it, so the reply links to it. |
 | `comment` | Comments on an issue, PR or discussion. |
 | `reply_thread` | Replies to a review thread, and can resolve or reopen it. |
 | `create_issue` | Opens an issue with labels and assignees. |
@@ -93,10 +93,10 @@ Three rules keep writes safe:
 
 `watch_checks` starts watching a PR's checks and returns at once. The agent can keep working or stop. When no check is running any more, a message arrives with the result (passed, failed, no checks, timed out, or the PR was merged or closed) and the logs of the failed checks. The message starts a new turn, so the agent picks it up on its own.
 
-- **How it notices changes.** If your GitHub account has [Event Streams](https://gh.io/event-streams-docs) (a preview, gh 2.105 or later), GitHub tells the watch when checks change. Otherwise it checks every 30 seconds. Either way, the result comes from reading the checks, not from the notification.
+- **How it notices changes.** If your GitHub account has [Event Streams](https://gh.io/event-streams-docs) (a preview, gh 2.105 or later), GitHub tells the watch when checks change. Otherwise it checks every 30 seconds. GitHub sends no event when a commit status changes, so while one is pending the watch checks every 30 seconds anyway. Either way, the result comes from reading the checks, not from the notification.
 - **Right after a push** GitHub takes a moment to list the checks, so "no checks" counts only after 3 minutes. A watch gives up after 60 minutes and says which checks were still running.
 - **Up to 5 watches at once.** They stop when Pi exits and start again when you reopen the session.
-- **Waiting in the terminal is blocked.** `gh pr checks --watch`, `gh run watch` and `gh event listen` would freeze the agent until CI ends, so the agent is told to use `watch_checks` instead.
+- **Waiting in the terminal is blocked.** `gh pr checks --watch`, `gh run watch` and `gh event listen` would freeze the agent until CI ends, so the agent is told to use `watch_checks` instead. Their `--help` still runs.
 
 ## Paging
 

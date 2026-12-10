@@ -21,7 +21,7 @@ export const MAX_WATCH_MS = 60 * 60_000
 /** Failed reads in a row that end a watch. */
 export const MAX_FAILURES = 5
 
-/** One read: the PR's state and head commit, and every check run on that commit. */
+/** One read: the PR's state and head commit, and every check run and commit status on that commit. */
 export interface Snapshot {
   /** open, closed or merged. */
   readonly state: string
@@ -72,6 +72,9 @@ export const initialState = (startedAt: number): WatchState => ({ startedAt, las
 
 const isRunning = (check: Check): boolean => check.outcome === "running"
 
+/** GitHub sends no event when a commit status changes, so only a timer sees this one settle. */
+const isPendingStatus = (check: Check): boolean => check.kind === "status" && isRunning(check)
+
 /**
  * The next state after one read at `now`. Inside the grace period no result
  * is final, since a check GitHub has not registered yet can still come; past
@@ -110,13 +113,14 @@ export type Wait =
 
 /**
  * The wait before the next read. Polling: POLL_MS, doubled per failed read
- * up to MAX_WAIT_MS. Events: until the grace period ends, when "no checks"
+ * up to MAX_WAIT_MS, and POLL_MS while a commit status is pending, since no
+ * event announces it. Events: until the grace period ends, when "no checks"
  * becomes final, else up to MAX_WAIT_MS as a safety net for a missed event.
  * Never past the end of the watch.
  */
 export const waitAfter = (state: WatchState, waker: Waker, now: number): Wait => {
   const untilEnd = Math.max(1000, state.startedAt + MAX_WATCH_MS - now)
-  if (waker === "polling" || state.failures > 0) {
+  if (waker === "polling" || state.failures > 0 || (state.last?.checks.some(isPendingStatus) ?? false)) {
     return { kind: "Sleep", ms: Math.min(POLL_MS * 2 ** state.failures, MAX_WAIT_MS, untilEnd) }
   }
   const untilGraceEnds = state.headSince + GRACE_MS - now

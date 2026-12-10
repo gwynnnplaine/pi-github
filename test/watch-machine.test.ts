@@ -15,7 +15,9 @@ import {
   type WatchState
 } from "../src/watch/machine.ts"
 
-const check = (name: string, outcome: CheckOutcome): Check => ({ id: name.length, app: "github-actions", name, outcome, detail: outcome, url: undefined })
+const check = (name: string, outcome: CheckOutcome): Check => ({ kind: "run", id: name.length, app: "github-actions", name, outcome, detail: outcome, url: undefined })
+
+const commitStatus = (name: string, outcome: CheckOutcome): Check => ({ kind: "status", name, outcome, detail: `commit status: ${outcome}`, url: undefined })
 
 const read = (checks: ReadonlyArray<Check>, headSha = "aaa", state = "open"): Read => ({ kind: "Read", snapshot: { state, headSha, checks } })
 
@@ -113,6 +115,13 @@ describe("waitAfter", () => {
   it("listens until the grace period ends, then up to MAX_WAIT_MS", () => {
     assert.deepStrictEqual(waitAfter({ ...initialState(0), last: seen }, "events", 60_000), { kind: "Listen", ms: GRACE_MS - 60_000 + 1000 })
     assert.deepStrictEqual(waitAfter({ ...initialState(0), last: seen }, "events", GRACE_MS), { kind: "Listen", ms: MAX_WAIT_MS })
+  })
+
+  it("polls while a commit status is pending, since GitHub sends no event when a status changes", () => {
+    const pending: Snapshot = { ...seen, checks: [check("build", "passed"), commitStatus("PR", "running")] }
+    assert.deepStrictEqual(waitAfter({ ...initialState(0), last: pending }, "events", GRACE_MS), { kind: "Sleep", ms: POLL_MS })
+    const settled: Snapshot = { ...seen, checks: [check("build", "running"), commitStatus("PR", "passed")] }
+    assert.deepStrictEqual(waitAfter({ ...initialState(0), last: settled }, "events", GRACE_MS), { kind: "Listen", ms: MAX_WAIT_MS })
   })
 
   it("never waits past the end of the watch", () => {

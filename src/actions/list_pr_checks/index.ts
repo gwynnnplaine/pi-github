@@ -1,4 +1,4 @@
-/** list_pr_checks: check runs on a PR's head commit, failures first. */
+/** list_pr_checks: check runs and commit statuses on a PR's head commit, failures first. */
 import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
 import { fetchChecks, fetchPull, OUTCOME_ORDER } from "../../github/pull.ts"
@@ -30,7 +30,7 @@ export default defineAction<{ readonly id: number | undefined; readonly perPage:
         `${range}, failures first`
       ],
       line: (c) => `- ${c.outcome}: ${c.name} (${c.detail})${c.url === undefined ? "" : ` ${c.url}`}`,
-      empty: `No check runs on ${slug(call.repo)}#${number} at ${pr.headSha.slice(0, 7)}.`
+      empty: `No checks or statuses on ${slug(call.repo)}#${number} at ${pr.headSha.slice(0, 7)}.`
     })
     return reply(out.text, { repo: slug(call.repo), number: number, headSha: pr.headSha, total: out.total, shown: out.shown, cursor: out.cursor })
   })

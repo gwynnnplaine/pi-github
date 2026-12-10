@@ -74,7 +74,7 @@ export const GITHUB_PARAMS = obj({
     description: [
       "Threads (id): format reads an issue, PR or discussion as chronological markdown; list_participants; list_images and download_image.",
       "Lists: list_issues, list_prs (GitHub search; never mixes PRs into issues).",
-      "PRs (id, default: the current branch's open PR): pr_overview; list_changes and get_change (one file's diff); list_pr_commits and get_pr_commit; list_review_comments; list_pr_checks (failures first); get_check_log (the tail of failing checks' logs); watch_checks (wait for CI in the background: a message reports the result).",
+      "PRs (id, default: the current branch's open PR): pr_overview; list_changes and get_change (one file's diff); list_pr_commits and get_pr_commit; list_review_comments; list_pr_checks (check runs and commit statuses, failures first); get_check_log (the tail of failing checks' logs); watch_checks (wait for CI in the background: a message reports the result).",
       "Code: read_file, list_directory, glob_files, search_code, search_commits.",
       "Every list returns exactly perPage items until the last page, names its total, and prints a cursor for the next page."
     ].join(" ")
@@ -108,7 +108,7 @@ export const GITHUB_PARAMS = obj({
   endLine: opt(int({ minimum: 1, description: "read_file: last line, inclusive. Default: as far as fits in the reply." })),
   includeFiles: opt(bool({ description: "pr_overview: list changed files. Default true." })),
   includeReviews: opt(bool({ description: "pr_overview: count reviews by state. Default true." })),
-  includeChecks: opt(bool({ description: "pr_overview: summarise check runs. Default true." })),
+  includeChecks: opt(bool({ description: "pr_overview: summarise check runs and commit statuses. Default true." })),
   author: opt(str({ minLength: 1, description: "format, list_review_comments: only this login. search_commits: commits by this author." })),
   kind: opt(oneOf(ENTRY_KINDS, { description: "format: only entries of this kind." })),
   since: opt(str({ minLength: 1, description: "format, list_review_comments, search_commits: from this ISO date or time." })),
@@ -160,7 +160,7 @@ export const GITHUB_WRITE_PARAMS = obj({
   expectedHeadSha: opt(str({ minLength: 7, description: "merge_pr, review_pr approve: the head SHA you read (pr_overview prints it). Refused if the PR moved since." })),
   method: opt(oneOf(["merge", "squash", "rebase"], { description: "merge_pr: must be one the repository and the base branch's rules allow (pr_overview lists them). Default: GitHub's suggested method, else the first allowed. Ignored on a branch with a merge queue." })),
   auto: opt(bool({ description: "merge_pr: enable auto-merge, so GitHub merges once required checks and reviews pass." })),
-  check: opt(str({ minLength: 1, description: "rerun_checks: one check by name. Default: every failing check." }))
+  check: opt(str({ minLength: 1, description: "rerun_checks: one check by name. Default: every failing check. Commit statuses cannot be re-run here; the reply links to where they can." }))
 })
 
 export type WriteParams = Static<typeof GITHUB_WRITE_PARAMS>
