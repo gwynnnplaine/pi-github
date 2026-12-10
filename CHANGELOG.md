@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.6.1] - 2026-12-09
 
 - Commit statuses (the Statuses API) count as checks next to check runs ([#1](https://github.com/gwynnnplaine/pi-github/issues/1)). `pr_overview`, `list_pr_checks`, `get_check_log` and `watch_checks` used to miss them, so a PR blocked by a failing status could look green. A status shows as `commit status: <state>` with its description and link; `failure` and `error` count as failed, `pending` as running.
 - `get_check_log` says a status keeps no log on GitHub and links to it. `rerun_checks` re-runs the failing check runs and names each failing status with the link to re-run it where it was set; asked for a status by name, it refuses and changes nothing.
