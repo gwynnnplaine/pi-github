@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.7.0] - 2026-12-11
 
 - New `writes` setting (`"pi-github": { "writes": "allow" | "confirm" | "off" }` in Pi's global or project settings, the project's winning) ([#2](https://github.com/gwynnnplaine/pi-github/issues/2)). `allow`, the default, keeps today's behavior. `confirm` shows each `github_write` call as it will happen and runs it only on approval; without a UI it refuses. The dialog shows what was read from GitHub, such as `Squash-merge o/r#12 at a1b2c3d into main`, then that GitHub deletes the branch, or the checks to re-run, followed by the text the call sends. A call GitHub would refuse (a draft, a moved head, a method the rules forbid) fails before the dialog, and one with nothing to do (no failing checks, a PR already open) answers without asking. `off` does not register `github_write`. An unknown value counts as `confirm`, with a warning. Pi reads the setting at startup and on `/reload`.
 - In `confirm` and `off`, bash `gh` commands that change GitHub (`gh pr create|merge|comment|review|close|reopen|edit|ready`, `gh issue create|comment|close|reopen|edit|delete`, `gh release create|edit|delete|delete-asset|upload`, `gh repo create|delete|edit|rename|archive`, `gh run rerun|cancel`, `gh workflow run`, and `gh api` with a writing method, fields or input, or a GraphQL mutation) ask first or are blocked.

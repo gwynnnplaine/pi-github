@@ -1,6 +1,6 @@
 {
   "name": "@gwynnnplaine/pi-github",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "GitHub tools for Pi. Pi reads issues, PRs, diffs and CI logs, opens, reviews and merges PRs, and watches CI in the background. Built on Effect.",
   "author": "Maria <maria@kuuro.net>",
   "license": "MIT",
