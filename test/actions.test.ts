@@ -35,6 +35,17 @@ const ROUTES: Readonly<Record<string, unknown>> = {
   [`${BASE}/contents/README.md`]: { type: "file", name: "README.md", path: "README.md", size: 12, encoding: "base64", content: Buffer.from("one\ntwo\nthree\n").toString("base64") }
 }
 
+const reviewComment = (line: number | null, extra: Record<string, unknown>) => ({
+  user: user("bob"),
+  created_at: "2026-01-02T00:00:00Z",
+  html_url: "u",
+  body: "note",
+  path: "src/a.ts",
+  line,
+  side: "RIGHT",
+  ...extra
+})
+
 const run = (params: GithubParams, calls: Array<GhCall> = []) => runRead(params, { routes: ROUTES, calls })
 
 describe("format", () => {
@@ -53,6 +64,23 @@ describe("format", () => {
       assert.include(out, "first reply")
       assert.notInclude(out, "ghost reply")
       assert.include(out, "filtered from 3")
+    }))
+
+  it.effect("places a PR's review comments on their lines", () =>
+    Effect.gen(function*() {
+      const routes = {
+        ...ROUTES,
+        [`${BASE}/issues/2/comments`]: [],
+        [`${BASE}/pulls/2/reviews`]: [],
+        [`${BASE}/pulls/2/comments`]: [
+          reviewComment(95, { start_line: 89 }),
+          reviewComment(null, { original_line: 95, original_start_line: 89 }),
+          reviewComment(12, { side: "LEFT" })
+        ]
+      }
+      const out = textOf(yield* runRead({ action: "format", id: 2 }, { routes }))
+      const places = out.split("\n").filter((line) => line.includes("Review comment")).map((line) => / on (.+?) · /.exec(line)?.[1])
+      assert.deepStrictEqual(places, ["src/a.ts:89-95", "src/a.ts:89-95 (original)", "src/a.ts:12 (old side)"])
     }))
 
   it.effect("asks for an id", () =>

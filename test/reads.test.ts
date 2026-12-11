@@ -164,6 +164,10 @@ interface ThreadSpec {
   readonly id: string
   readonly path: string
   readonly line: number | null
+  readonly startLine: number | null
+  readonly originalLine: number | null
+  readonly originalStartLine: number | null
+  readonly diffSide: "LEFT" | "RIGHT"
   readonly isResolved: boolean
   readonly isOutdated: boolean
   readonly comments: ReadonlyArray<{ readonly author: string | null; readonly body: string; readonly createdAt: string }>
@@ -173,6 +177,10 @@ const thread = (id: string, extra: Partial<ThreadSpec> = {}): ThreadSpec => ({
   id,
   path: "src/a.ts",
   line: 7,
+  startLine: null,
+  originalLine: 7,
+  originalStartLine: null,
+  diffSide: "RIGHT",
   isResolved: false,
   isOutdated: false,
   comments: [{ author: "bob", body: `body of ${id}`, createdAt: "2026-02-01T00:00:00Z" }],
@@ -207,9 +215,29 @@ describe("list_review_comments", () => {
       assert.include(out, "# Review threads in o/r#2: 3")
       assert.include(out, "### src/a.ts:7 · unresolved · threadId T1")
       assert.include(out, "### src/b.ts:7 · resolved · threadId T2")
-      assert.include(out, "### src/a.ts · unresolved, outdated · threadId T3")
+      assert.include(out, "### src/a.ts:7 (original) · unresolved, outdated · threadId T3")
       assert.include(out, "@ghost")
       assert.include(out, "github_write reply_thread")
+    }))
+
+  it.effect("places a thread on its lines: a range, the original lines once outdated, the old side, or the whole file", () =>
+    Effect.gen(function*() {
+      const places = [
+        thread("P1", { startLine: 89, line: 95, originalStartLine: 89, originalLine: 95 }),
+        thread("P2", { isOutdated: true, line: null, startLine: null, originalStartLine: 89, originalLine: 95 }),
+        thread("P3", { startLine: 12, line: 12, originalLine: 12, diffSide: "LEFT" }),
+        thread("P4", { isOutdated: true, line: null, originalLine: 12, diffSide: "LEFT" }),
+        thread("P5", { line: null, originalLine: null })
+      ]
+      const out = textOf(yield* run({ action: "list_review_comments", id: 2 }, { graphql: threadsRoute(places) }))
+      const headings = out.split("\n").filter((line) => line.startsWith("### "))
+      assert.deepStrictEqual(headings, [
+        "### src/a.ts:89-95 · unresolved · threadId P1",
+        "### src/a.ts:89-95 (original) · unresolved, outdated · threadId P2",
+        "### src/a.ts:12 (old side) · unresolved · threadId P3",
+        "### src/a.ts:12 (original, old side) · unresolved, outdated · threadId P4",
+        "### src/a.ts · unresolved · threadId P5"
+      ])
     }))
 
   it.effect("keeps only unresolved or resolved threads", () =>

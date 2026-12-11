@@ -2,6 +2,7 @@
 import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
 import { fetchReviewThreads, type ReviewThread } from "../../github/threads.ts"
+import { placeOf } from "../../github/place.ts"
 import { slug } from "../../github/repo.ts"
 import { clip, renderPage } from "../../paging.ts"
 import { day, defineAction, keyOf, parsePull, parseTime, perPageOf, pullNumberOf, reply, startOf, who } from "../action.ts"
@@ -40,11 +41,10 @@ export const isThreadShown = (thread: ReviewThread, filter: ThreadFilter): boole
 
 /** One thread as the reply prints it: a heading with its id, then every comment it holds. */
 export const threadBlock = (thread: ReviewThread): string => {
-  const where = thread.line === undefined ? thread.path : `${thread.path}:${thread.line}`
   const marks = [thread.isResolved ? "resolved" : "unresolved", ...(thread.isOutdated ? ["outdated"] : [])]
   const comments = thread.comments.map((c) => `${who(c.author)} · ${day(c.createdAt)} · ${c.url}\n${clip(c.body, MAX_BODY_BYTES, "comment")}`)
   const cut = thread.commentCount > thread.comments.length ? [`[${thread.commentCount - thread.comments.length} more comments not shown]`] : []
-  return [`### ${where} · ${marks.join(", ")} · threadId ${thread.id}`, ...comments, ...cut, ""].join("\n\n").trimEnd() + "\n"
+  return [`### ${placeOf(thread)} · ${marks.join(", ")} · threadId ${thread.id}`, ...comments, ...cut, ""].join("\n\n").trimEnd() + "\n"
 }
 
 export default defineAction<ReviewCommentsRequest>({
