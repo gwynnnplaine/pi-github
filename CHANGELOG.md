@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- New `writes` setting (`"pi-github": { "writes": "allow" | "confirm" | "off" }` in Pi's global or project settings, the project's winning) ([#2](https://github.com/gwynnnplaine/pi-github/issues/2)). `allow`, the default, keeps today's behavior. `confirm` shows each `github_write` call (what it changes and the text it sends) and runs it only on approval; without a UI it refuses. `off` does not register `github_write`. An unknown value counts as `confirm`, with a warning. Pi reads the setting at startup and on `/reload`.
+- In `confirm` and `off`, bash `gh` commands that change GitHub (`gh pr create|merge|comment|review|close|reopen|edit|ready`, `gh issue create|comment|close|reopen|edit|delete`, `gh release create|edit|delete|delete-asset|upload`, `gh repo create|delete|edit|rename|archive`, `gh run rerun|cancel`, `gh workflow run`, and `gh api` with a writing method, fields or input, or a GraphQL mutation) ask first or are blocked.
+- `github` carries the `readOnlyHint` annotation and `github_write` `destructiveHint`, for permission extensions.
+
 ## [0.6.1] - 2026-12-09
 
 - Commit statuses (the Statuses API) count as checks next to check runs ([#1](https://github.com/gwynnnplaine/pi-github/issues/1)). `pr_overview`, `list_pr_checks`, `get_check_log` and `watch_checks` used to miss them, so a PR blocked by a failing status could look green. A status shows as `commit status: <state>` with its description and link; `failure` and `error` count as failed, `pending` as running.

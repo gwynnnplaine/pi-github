@@ -16,7 +16,7 @@ There are two tools:
 - `github` reads: issues, PRs, diffs, reviews, checks, files, search.
 - `github_write` changes things: opens, updates, reviews and merges PRs, comments, re-runs checks.
 
-Writes have their own tool, so you can allow `github` freely and ask before every `github_write`.
+Writes have their own tool, so you can allow `github` freely and ask before every `github_write`. The [`writes` setting](#asking-before-writes) does the asking, or turns writes off.
 
 You don't pass the repository. It is read from `git remote origin` (in a fork, the fork). PR actions use the current branch's open PR when you don't give a number.
 
@@ -89,6 +89,29 @@ Three rules keep writes safe:
 - **A failed write says what happened.** Either GitHub refused it and nothing changed, or the result is unknown and you should check before trying again.
 - **A write with several steps that stops halfway fails loudly.** For example, a PR is created but adding a label fails. The error lists what was done, what failed and what was not tried, so the agent retries only the missing part.
 
+## Asking before writes
+
+By default a write runs as soon as the agent calls it. The `writes` setting changes that:
+
+| Value | What happens |
+|-------|--------------|
+| `allow` (default) | Writes run without asking. |
+| `confirm` | Before each `github_write` call, Pi shows what it will change and the text it will send, and runs it only if you say yes. A `gh` command in bash that changes GitHub (`gh pr comment`, `gh issue close`, `gh api -X POST` and the like) asks the same way. Without a UI (`pi -p`, JSON mode) these writes are refused. |
+| `off` | `github_write` is not registered, and `gh` commands that change GitHub are blocked. The agent can only read. |
+
+Set it in `~/.pi/agent/settings.json`, or in a project's `.pi/settings.json`, which wins over the global one:
+
+```json
+{ "pi-github": { "writes": "confirm" } }
+```
+
+- **Pi reads settings at startup.** Run `/reload` after you change it.
+- **A project can loosen it.** Pi reads a project's settings only once you trust the project, but a trusted project can set `allow` over a global `confirm`.
+- **An unknown value counts as `confirm`,** and Pi shows a warning.
+- **The bash check is pattern matching.** It catches the `gh` commands an agent usually writes, so nothing gets posted by accident; it does not stop a deliberate bypass.
+
+`github` is also marked read-only and `github_write` destructive (MCP tool annotations), so a permission extension can tell them apart.
+
 ## Watching CI
 
 `watch_checks` starts watching a PR's checks and returns at once. The agent can keep working or stop. When no check is running any more, a message arrives with the result (passed, failed, no checks, timed out, or the PR was merged or closed) and the logs of the failed checks. The message starts a new turn, so the agent picks it up on its own.
@@ -113,7 +136,7 @@ Pass `owner` and `repo` to work on a repository other than the current one. `id`
 
 ## Development
 
-Built with [Effect](https://effect.website) 4. Each action is its own folder under `src/actions` (reads) or `src/writes` (writes). Effect loads only when a tool is used or a CI watch resumes, so it doesn't slow down Pi's startup.
+Built with [Effect](https://effect.website) 4. Each action is its own folder under `src/actions` (reads) or `src/writes` (writes). Effect loads only when a tool is used, a CI watch resumes or a bash command needs checking, so it doesn't slow down Pi's startup.
 
 ```bash
 pnpm install
