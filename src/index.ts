@@ -4,7 +4,7 @@
  * cursor bound to its arguments, so paging never skips or repeats.
  */
 import { defineExtension } from "./effect/manifest.ts"
-import { gates } from "./gates.ts"
+import { entryOf } from "./gates.ts"
 import { spec } from "./spec.ts"
 
-export default defineExtension(spec, () => import("./program.ts"), gates)
+export default defineExtension(spec, () => import("./program.ts"), entryOf)

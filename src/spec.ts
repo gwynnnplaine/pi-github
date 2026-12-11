@@ -181,6 +181,7 @@ export const spec = defineSpec({
         "After pushing to a branch with a PR, call github watch_checks and carry on or end your turn: never wait for CI with gh pr checks --watch, gh run watch, sleep or repeated github calls.",
         "Use github list_changes then get_change to read a PR's diff one file at a time, rather than fetching the whole PR."
       ],
+      annotations: { readOnlyHint: true },
       parameters: GITHUB_PARAMS
     },
     github_write: {
@@ -192,6 +193,7 @@ export const spec = defineSpec({
         "Use github_write, not gh pr create, gh pr merge, gh pr review, gh issue create or gh api, to change PRs and issues; use gh only when the user asks for it.",
         "Before github_write merge_pr or review_pr approve, read the PR with github pr_overview and pass its head SHA as expectedHeadSha; for merge_pr, pick a method from the allowed ones it lists, or leave method out for the default."
       ],
+      annotations: { destructiveHint: true },
       parameters: GITHUB_WRITE_PARAMS
     }
   }

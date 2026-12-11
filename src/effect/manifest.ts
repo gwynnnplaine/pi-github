@@ -34,6 +34,7 @@ import type {
   SessionShutdownEvent,
   SessionStartEvent,
   SessionTreeEvent,
+  ToolAnnotations,
   ToolCallEvent,
   ToolCallEventResult,
   ToolResultEvent,
@@ -94,6 +95,8 @@ export interface ToolSpec<P extends Schema = Schema> {
   readonly promptGuidelines?: ReadonlyArray<string>
   /** "sequential" keeps a call from running beside the other calls of the same message. */
   readonly executionMode?: "sequential" | "parallel"
+  /** Hints permission extensions read, such as whether the tool only reads. */
+  readonly annotations?: ToolAnnotations
   readonly parameters: P
 }
 
@@ -147,6 +150,16 @@ export type Gates<S extends Spec, C = ExtensionContext> = {
   readonly [K in SpecEvent<S>]?: (event: EventMap[K]["event"], ctx: C) => boolean
 }
 
+/** What the entry adds to the spec at load: gates, and tools whose registration waits for Pi's settings. */
+export interface Entry<S extends Spec, C = ExtensionContext> {
+  readonly gates?: Gates<S, C>
+  /**
+   * Tools registered on session_start, and only if their check passes then:
+   * Pi's settings cannot be read while an extension loads. Other tools register at load.
+   */
+  readonly lateTools?: { readonly [K in keyof S["tools"]]?: () => boolean }
+}
+
 export interface Program<S extends Spec> {
   readonly start: (pi: ExtensionAPI) => Started<S>
 }
@@ -193,6 +206,37 @@ const ON: { readonly [K in EventName]: (pi: ExtensionAPI, handler: EventHandler<
   input: (pi, handler) => { pi.on("input", handler) }
 }
 
+type RunTool = (name: string, params: unknown, signal: AbortSignal | undefined, ctx: ExtensionToolContext) => Promise<AgentToolResult<unknown>>
+
+/** Registers each tool of `spec` now, or on session_start when `lateTools` has a check for it. */
+const registerTools = <C>(
+  spec: Spec,
+  host: Host<C>,
+  lateTools: { readonly [name: string]: (() => boolean) | undefined },
+  run: RunTool
+): void => {
+  const registerTool = (name: string, tool: ToolSpec): void =>
+    host.registerTool({
+      name,
+      label: tool.label,
+      description: tool.description,
+      promptSnippet: tool.promptSnippet,
+      ...(tool.promptGuidelines === undefined ? {} : { promptGuidelines: [...tool.promptGuidelines] }),
+      ...(tool.executionMode === undefined ? {} : { executionMode: tool.executionMode }),
+      ...(tool.annotations === undefined ? {} : { annotations: tool.annotations }),
+      parameters: tool.parameters,
+      execute: (_toolCallId, params, signal, _onUpdate, ctx) => run(name, params, signal, ctx)
+    })
+  const checkOf = (name: string): (() => boolean) | undefined => (Object.hasOwn(lateTools, name) ? lateTools[name] : undefined)
+  const tools = Object.entries(spec.tools)
+  for (const [name, tool] of tools) if (checkOf(name) === undefined) registerTool(name, tool)
+  const late = tools.filter(([name]) => checkOf(name) !== undefined)
+  if (late.length === 0) return
+  host.on("session_start", async () => {
+    for (const [name, tool] of late) if (checkOf(name)?.() === true) registerTool(name, tool)
+  })
+}
+
 /**
  * Registers `spec` on `host`. `start` runs once, on the first callback, and
  * the program it returns is disposed on `session_shutdown`. Detached handlers
@@ -202,8 +246,9 @@ export const register = <S extends Spec, C extends Notifies>(
   spec: S,
   host: Host<C>,
   start: () => Promise<Started<S, C>>,
-  gates: Gates<S, C> = {}
+  entry: Entry<S, C> = {}
 ): void => {
+  const gates: Gates<S, C> = entry.gates ?? {}
   let started: Promise<Started<S, C>> | undefined
   const program = (): Promise<Started<S, C>> => (started ??= start())
 
@@ -255,18 +300,7 @@ export const register = <S extends Spec, C extends Notifies>(
     })
   }
 
-  for (const [name, tool] of Object.entries(spec.tools)) {
-    host.registerTool({
-      name,
-      label: tool.label,
-      description: tool.description,
-      promptSnippet: tool.promptSnippet,
-      ...(tool.promptGuidelines === undefined ? {} : { promptGuidelines: [...tool.promptGuidelines] }),
-      ...(tool.executionMode === undefined ? {} : { executionMode: tool.executionMode }),
-      parameters: tool.parameters,
-      execute: async (_toolCallId, params, signal, _onUpdate, ctx) => (await program()).tool(name, params, signal, ctx)
-    })
-  }
+  registerTools(spec, host, entry.lateTools ?? {}, async (name, params, signal, ctx) => (await program()).tool(name, params, signal, ctx))
 
   host.on("session_shutdown", async () => {
     shutDown = true
@@ -280,7 +314,7 @@ const absurd = (value: never): never => {
 }
 
 /** The Pi extension factory: registers `spec` on Pi and loads the program with `import()` on its first callback. */
-export const defineExtension = <S extends Spec>(spec: S, load: LoadProgram<S>, gates: Gates<S> = {}) => (pi: ExtensionAPI): void =>
+export const defineExtension = <S extends Spec>(spec: S, load: LoadProgram<S>, entryOf: (pi: ExtensionAPI) => Entry<S> = () => ({})) => (pi: ExtensionAPI): void =>
   register(
     spec,
     {
@@ -289,5 +323,5 @@ export const defineExtension = <S extends Spec>(spec: S, load: LoadProgram<S>, g
       registerTool: pi.registerTool.bind(pi)
     },
     () => load().then((module) => module.default.start(pi)),
-    gates
+    entryOf(pi)
   )
