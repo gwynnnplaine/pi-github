@@ -7,12 +7,13 @@ import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import { absurd } from "effect/Function"
-import type { AnyActionName, WriteParams } from "../../spec.ts"
-import { defineAction, InvalidRequest, parsePull, pullNumberOf, reply } from "../../actions/action.ts"
+import type { AnyActionName } from "../../spec.ts"
+import { InvalidRequest, parsePull, pullNumberOf, reply } from "../../actions/action.ts"
 import { graphql, restSend, UnexpectedResponse } from "../../github/gh.ts"
 import { fetchMergePolicy, type MergeMethod, type MergePolicy } from "../../github/mergePolicy.ts"
 import { parseHeadSha, readPull, requireHead, type WritablePull } from "../../github/pullWrite.ts"
 import { slug } from "../../github/repo.ts"
+import { defineWrite, previewOf, pullTarget } from "../write.ts"
 
 interface Request {
   readonly id: number | undefined
@@ -74,12 +75,18 @@ const methodOf = (request: Request, policy: MergePolicy, pr: WritablePull, repo:
 const afterMerge = (policy: MergePolicy, pr: WritablePull): string =>
   policy.isBranchDeletedOnMerge ? `\nGitHub deletes the head branch ${pr.headRef} after the merge.` : ""
 
-export default defineAction<Request, WriteParams>({
+export default defineWrite<Request>({
   parse: (params) =>
     Result.flatMap(parsePull(params), ({ id }) =>
       params.expectedHeadSha === undefined
         ? Result.fail("expectedHeadSha is required: read the PR with github pr_overview and pass the head SHA it prints, so a PR that moved is not merged unseen.")
         : Result.map(parseHeadSha(params.expectedHeadSha), (expectedHeadSha) => ({ id, expectedHeadSha, method: params.method, isAuto: params.auto ?? false }))),
+  preview: (request, call) =>
+    previewOf([
+      `${request.isAuto ? "Enable auto-merge on" : "Merge"} ${pullTarget(call, request.id)} at ${request.expectedHeadSha.slice(0, 7)}`,
+      `Method: ${request.method ?? "the repository's default"}`,
+      "On a branch with a merge queue, it joins the queue instead."
+    ], []),
   run: Effect.fn("github.merge_pr")(function*(request, call) {
     const repo = slug(call.repo)
     const number = yield* pullNumberOf(call, request.id)

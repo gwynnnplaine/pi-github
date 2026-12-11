@@ -2,11 +2,11 @@
 import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
-import type { WriteParams } from "../../spec.ts"
-import { defineAction, parsePull, pullNumberOf, reply } from "../../actions/action.ts"
+import { parsePull, pullNumberOf, reply } from "../../actions/action.ts"
 import { type Field, restSend } from "../../github/gh.ts"
 import { parseHeadSha, readPull, requireHead } from "../../github/pullWrite.ts"
 import { slug } from "../../github/repo.ts"
+import { defineWrite, previewOf, pullTarget, type Text } from "../write.ts"
 
 type Verdict = "approve" | "request_changes" | "comment"
 
@@ -33,6 +33,15 @@ const EVENTS: Readonly<Record<Verdict, "APPROVE" | "REQUEST_CHANGES" | "COMMENT"
   comment: "COMMENT"
 }
 
+const VERDICTS: Readonly<Record<Verdict, string>> = {
+  approve: "Approve",
+  request_changes: "Request changes on",
+  comment: "Comment on"
+}
+
+const lineOf = (comment: LineComment): string =>
+  `${comment.path}:${comment.startLine === undefined ? "" : `${comment.startLine} to `}${comment.line}${comment.side === "old" ? " (old side)" : ""}`
+
 const Review = Schema.Struct({ id: Schema.Int, html_url: Schema.String })
 
 const commentFields = (comment: LineComment): ReadonlyArray<Field> => {
@@ -48,7 +57,7 @@ const commentFields = (comment: LineComment): ReadonlyArray<Field> => {
   ]
 }
 
-export default defineAction<Request, WriteParams>({
+export default defineWrite<Request>({
   parse: (params) =>
     Result.flatMap(parsePull(params), ({ id }): Result.Result<Request, string> => {
       const { verdict } = params
@@ -74,6 +83,13 @@ export default defineAction<Request, WriteParams>({
       if (params.expectedHeadSha === undefined) return Result.succeed({ id, verdict, body, comments, expectedHeadSha: undefined })
       return Result.map(parseHeadSha(params.expectedHeadSha), (expectedHeadSha) => ({ id, verdict, body, comments, expectedHeadSha }))
     }),
+  preview: (request, call) =>
+    previewOf([
+      `${VERDICTS[request.verdict]} ${pullTarget(call, request.id)}${request.expectedHeadSha === undefined ? "" : ` at ${request.expectedHeadSha.slice(0, 7)}`}`
+    ], [
+      ["Review", request.body],
+      ...request.comments.map((comment): Text => [`On ${lineOf(comment)}`, comment.body])
+    ]),
   run: Effect.fn("github.review_pr")(function*(request, call) {
     const repo = slug(call.repo)
     const number = yield* pullNumberOf(call, request.id)

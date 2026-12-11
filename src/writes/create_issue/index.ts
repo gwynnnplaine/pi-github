@@ -1,11 +1,11 @@
 /** create_issue: opens an issue in one request. */
 import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
-import { defineAction, reply } from "../../actions/action.ts"
+import { reply } from "../../actions/action.ts"
 import type { Field } from "../../github/gh.ts"
 import { openIssue } from "../../github/issueWrite.ts"
 import { slug } from "../../github/repo.ts"
-import type { WriteParams } from "../../spec.ts"
+import { defineWrite, listFact, previewOf } from "../write.ts"
 
 interface Request {
   readonly title: string
@@ -14,11 +14,18 @@ interface Request {
   readonly assignees: ReadonlyArray<string>
 }
 
-export default defineAction<Request, WriteParams>({
+export default defineWrite<Request>({
   parse: (params) =>
     params.title === undefined
       ? Result.fail("title is required: the new issue's title.")
       : Result.succeed({ title: params.title, body: params.body, labels: params.addLabels ?? [], assignees: params.assignees ?? [] }),
+  preview: (request, call) =>
+    previewOf([
+      `Open an issue in ${slug(call.repo)}`,
+      `Title: ${request.title}`,
+      listFact("Labels", request.labels),
+      listFact("Assign", request.assignees)
+    ], [["Body", request.body]]),
   run: Effect.fn("github.create_issue")(function*(request, call) {
     const fields: ReadonlyArray<Field> = [
       ["title", request.title],

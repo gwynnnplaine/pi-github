@@ -1,12 +1,12 @@
 /** update_issue: title, body, state, labels and assignees of an issue, one request per kind of change. */
 import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
-import { defineAction, entityOf, InvalidRequest, reply } from "../../actions/action.ts"
+import { entityOf, InvalidRequest, reply } from "../../actions/action.ts"
 import type { Field } from "../../github/gh.ts"
 import { addIssueAssignees, patchIssue } from "../../github/issueWrite.ts"
 import { slug } from "../../github/repo.ts"
-import type { WriteParams } from "../../spec.ts"
 import { addLabelsStep, removeLabelStep, runSteps, type Step } from "../steps.ts"
+import { defineWrite, listFact, previewOf } from "../write.ts"
 
 interface Request {
   readonly id: number
@@ -20,7 +20,7 @@ interface Request {
 
 const CHANGES = "title, body, state, addLabels, removeLabels or assignees"
 
-export default defineAction<Request, WriteParams>({
+export default defineWrite<Request>({
   parse: (params) => {
     if (params.id === undefined) return Result.fail("id is required: the issue number.")
     const request: Request = {
@@ -36,6 +36,15 @@ export default defineAction<Request, WriteParams>({
       request.addLabels.length > 0 || request.removeLabels.length > 0 || request.assignees.length > 0
     return isChange ? Result.succeed(request) : Result.fail(`nothing to change on #${params.id}: pass at least one of ${CHANGES}.`)
   },
+  preview: (request, call) =>
+    previewOf([
+      `Update issue ${slug(call.repo)}#${request.id}`,
+      request.title === undefined ? undefined : `Title: ${request.title}`,
+      request.state === undefined ? undefined : `State: ${request.state}`,
+      listFact("Add labels", request.addLabels),
+      listFact("Remove labels", request.removeLabels),
+      listFact("Assign", request.assignees)
+    ], [["Body", request.body]]),
   run: Effect.fn("github.update_issue")(function*(request, call) {
     const repo = slug(call.repo)
     const entity = yield* entityOf(call, { id: request.id, entity: undefined })

@@ -1,10 +1,10 @@
 /** comment: a comment on an issue, a PR or a discussion. */
 import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
-import { defineAction, entityOf, pullNumberOf, reply } from "../../actions/action.ts"
+import { entityOf, pullNumberOf, reply } from "../../actions/action.ts"
 import { commentOnDiscussion, commentOnIssue } from "../../github/issueWrite.ts"
 import { slug } from "../../github/repo.ts"
-import type { WriteParams } from "../../spec.ts"
+import { defineWrite, previewOf, pullTarget } from "../write.ts"
 
 interface Request {
   /** `undefined`: the current branch's open PR. */
@@ -12,11 +12,12 @@ interface Request {
   readonly body: string
 }
 
-export default defineAction<Request, WriteParams>({
+export default defineWrite<Request>({
   parse: (params) =>
     params.body === undefined || params.body.trim() === ""
       ? Result.fail("body is required: the comment text, in markdown.")
       : Result.succeed({ id: params.id, body: params.body }),
+  preview: (request, call) => previewOf([`Comment on ${pullTarget(call, request.id)}`], [["Comment", request.body]]),
   run: Effect.fn("github.comment")(function*(request, call) {
     const repo = slug(call.repo)
     const entity = request.id === undefined ? "pr" : yield* entityOf(call, { id: request.id, entity: undefined })

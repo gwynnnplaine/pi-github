@@ -2,12 +2,12 @@
 import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
-import type { WriteParams } from "../../spec.ts"
-import { defineAction, parsePull, pullNumberOf, reply } from "../../actions/action.ts"
+import { parsePull, pullNumberOf, reply } from "../../actions/action.ts"
 import { type Field, graphql, restSendIgnoring } from "../../github/gh.ts"
 import { readPull } from "../../github/pullWrite.ts"
 import { addLabelsStep, removeLabelStep, reviewersStep, runSteps, type Step } from "../steps.ts"
 import { slug } from "../../github/repo.ts"
+import { defineWrite, listFact, previewOf, pullTarget } from "../write.ts"
 
 interface Request {
   readonly id: number | undefined
@@ -23,7 +23,12 @@ interface Request {
 const READY = "mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { isDraft } } }"
 const DRAFT = "mutation($id: ID!) { convertPullRequestToDraft(input: { pullRequestId: $id }) { pullRequest { isDraft } } }"
 
-export default defineAction<Request, WriteParams>({
+const readyFact = (ready: boolean | undefined): string | undefined => {
+  if (ready === undefined) return undefined
+  return ready ? "Mark ready for review" : "Convert to draft"
+}
+
+export default defineWrite<Request>({
   parse: (params) =>
     Result.flatMap(parsePull(params), ({ id }) => {
       const request: Request = {
@@ -42,6 +47,16 @@ export default defineAction<Request, WriteParams>({
         ? Result.succeed(request)
         : Result.fail("no change requested: pass at least one of title, body, state, ready, addLabels, removeLabels, reviewers.")
     }),
+  preview: (request, call) =>
+    previewOf([
+      `Update ${pullTarget(call, request.id)}`,
+      request.title === undefined ? undefined : `Title: ${request.title}`,
+      request.state === undefined ? undefined : `State: ${request.state}`,
+      readyFact(request.ready),
+      listFact("Add labels", request.addLabels),
+      listFact("Remove labels", request.removeLabels),
+      listFact("Request review from", request.reviewers)
+    ], [["Body", request.body]]),
   run: Effect.fn("github.update_pr")(function*(request, call) {
     const repo = slug(call.repo)
     const number = yield* pullNumberOf(call, request.id)

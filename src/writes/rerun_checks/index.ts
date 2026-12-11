@@ -1,11 +1,11 @@
 /** rerun_checks: re-runs a PR head's failing check runs, or the one named; commit statuses are named, not re-run. */
 import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
-import type { WriteParams } from "../../spec.ts"
-import { defineAction, type FailedStep, InvalidRequest, NotFound, parsePull, PartialWrite, pullNumberOf, reply } from "../../actions/action.ts"
+import { type FailedStep, InvalidRequest, NotFound, parsePull, PartialWrite, pullNumberOf, reply } from "../../actions/action.ts"
 import { restSendIgnoring } from "../../github/gh.ts"
 import { type Check, type CheckRun, type CommitStatus, fetchChecks, fetchPull } from "../../github/pull.ts"
 import { slug } from "../../github/repo.ts"
+import { defineWrite, previewOf, pullTarget } from "../write.ts"
 
 interface Request {
   readonly id: number | undefined
@@ -24,8 +24,10 @@ const isStatus = (check: Check): check is CommitStatus => check.kind === "status
 const notRerunOf = (status: CommitStatus): string =>
   `${status.name} is a commit status, set by whatever reports it; re-run it there${status.url === undefined ? " (GitHub gives no link)" : `: ${status.url}`}`
 
-export default defineAction<Request, WriteParams>({
+export default defineWrite<Request>({
   parse: (params) => Result.map(parsePull(params), ({ id }) => ({ id, check: params.check })),
+  preview: (request, call) =>
+    previewOf([`Re-run ${request.check === undefined ? "the failing checks" : `the check "${request.check}"`} on ${pullTarget(call, request.id)}`], []),
   run: Effect.fn("github.rerun_checks")(function*(request, call) {
     const repo = slug(call.repo)
     const number = yield* pullNumberOf(call, request.id)

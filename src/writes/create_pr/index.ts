@@ -2,12 +2,12 @@
 import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
-import type { WriteParams } from "../../spec.ts"
-import { defineAction, InvalidRequest, reply } from "../../actions/action.ts"
+import { InvalidRequest, reply } from "../../actions/action.ts"
 import { GhFailed, restGet, restSend } from "../../github/gh.ts"
 import { readDefaultBranch } from "../../github/pullWrite.ts"
 import { addLabelsStep, reviewersStep, runSteps, type Step } from "../steps.ts"
 import { Git, slug } from "../../github/repo.ts"
+import { defineWrite, listFact, previewOf } from "../write.ts"
 
 interface Request {
   readonly title: string
@@ -24,7 +24,7 @@ const Created = Schema.Struct({ number: Schema.Int, html_url: Schema.String })
 
 const NOT_PUSHED = /HTTP 422/
 
-export default defineAction<Request, WriteParams>({
+export default defineWrite<Request>({
   parse: (params) =>
     params.title === undefined
       ? Result.fail("title is required: the new PR's title.")
@@ -37,6 +37,13 @@ export default defineAction<Request, WriteParams>({
         labels: params.addLabels ?? [],
         reviewers: params.reviewers ?? []
       }),
+  preview: (request, call) =>
+    previewOf([
+      `Open a ${request.isDraft ? "draft " : ""}PR in ${slug(call.repo)} from ${request.head ?? "the current branch"} into ${request.base ?? "the default branch"}`,
+      `Title: ${request.title}`,
+      listFact("Labels", request.labels),
+      listFact("Reviewers", request.reviewers)
+    ], [["Body", request.body === "" ? undefined : request.body]]),
   run: Effect.fn("github.create_pr")(function*(request, call) {
     const repo = slug(call.repo)
     const path = `/repos/${repo}`
