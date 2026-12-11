@@ -6,7 +6,7 @@ import type { Field } from "../../github/gh.ts"
 import { addIssueAssignees, patchIssue } from "../../github/issueWrite.ts"
 import { slug } from "../../github/repo.ts"
 import { addLabelsStep, removeLabelStep, runSteps, type Step } from "../steps.ts"
-import { defineWrite, listFact, previewOf } from "../write.ts"
+import { defineWrite, listFact, previewOf, toConfirm } from "../write.ts"
 
 interface Request {
   readonly id: number
@@ -20,7 +20,11 @@ interface Request {
 
 const CHANGES = "title, body, state, addLabels, removeLabels or assignees"
 
-export default defineWrite<Request>({
+interface Plan extends Request {
+  readonly repo: string
+}
+
+export default defineWrite<Request, Plan>({
   parse: (params) => {
     if (params.id === undefined) return Result.fail("id is required: the issue number.")
     const request: Request = {
@@ -36,16 +40,7 @@ export default defineWrite<Request>({
       request.addLabels.length > 0 || request.removeLabels.length > 0 || request.assignees.length > 0
     return isChange ? Result.succeed(request) : Result.fail(`nothing to change on #${params.id}: pass at least one of ${CHANGES}.`)
   },
-  preview: (request, call) =>
-    previewOf([
-      `Update issue ${slug(call.repo)}#${request.id}`,
-      request.title === undefined ? undefined : `Title: ${request.title}`,
-      request.state === undefined ? undefined : `State: ${request.state}`,
-      listFact("Add labels", request.addLabels),
-      listFact("Remove labels", request.removeLabels),
-      listFact("Assign", request.assignees)
-    ], [["Body", request.body]]),
-  run: Effect.fn("github.update_issue")(function*(request, call) {
+  plan: Effect.fn("github.update_issue.plan")(function*(request, call) {
     const repo = slug(call.repo)
     const entity = yield* entityOf(call, { id: request.id, entity: undefined })
     if (entity === "pr") {
@@ -54,6 +49,19 @@ export default defineWrite<Request>({
     if (entity === "discussion") {
       return yield* new InvalidRequest({ action: call.action, reason: `${repo}#${request.id} is a discussion, and update_issue does not change discussions.` })
     }
+    return toConfirm({ ...request, repo })
+  }),
+  preview: (plan) =>
+    previewOf([
+      `Update issue ${plan.repo}#${plan.id}`,
+      plan.title === undefined ? undefined : `Title: ${plan.title}`,
+      plan.state === undefined ? undefined : `State: ${plan.state}`,
+      listFact("Add labels", plan.addLabels),
+      listFact("Remove labels", plan.removeLabels),
+      listFact("Assign", plan.assignees)
+    ], [["Body", plan.body]]),
+  apply: Effect.fn("github.update_issue")(function*(request, call) {
+    const { repo } = request
     const url = `https://github.com/${repo}/issues/${request.id}`
     const patch: ReadonlyArray<Field> = [
       ...(request.title === undefined ? [] : [["title", request.title] satisfies Field]),

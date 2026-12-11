@@ -1,35 +1,48 @@
 /**
- * The contract each folder under src/writes implements: an action that also
- * says what it will change. The preview goes to Approval before any request,
- * so a new write cannot skip it.
+ * The contract each folder under src/writes implements. `plan` reads GitHub,
+ * decides and refuses; `preview` says what `apply` will change, from the
+ * plan alone; `apply` only writes. Approval sits between plan and apply, so
+ * a new write cannot skip it, and a write with nothing to do asks nothing.
  */
 import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
-import { type Action, type ActionError, type Call, InvalidRequest, type Reply, type Services } from "../actions/action.ts"
-import { slug } from "../github/repo.ts"
+import { type ActionError, type Call, InvalidRequest, type Reply, type Services } from "../actions/action.ts"
 import type { WriteParams } from "../spec.ts"
 import { Approval, type Declined } from "./approval.ts"
 
-export interface Write<R> extends Action<R, WriteParams> {
-  /** What the write will change and the text it will send, from the request alone. */
-  readonly preview: (request: R, call: Call<WriteParams>) => string
+/** What `plan` found: nothing to do, answered with `reply`, or the exact change to confirm and apply. */
+export type Planned<P> =
+  | { readonly kind: "Done"; readonly reply: Reply }
+  | { readonly kind: "Confirm"; readonly plan: P }
+
+export const done = (reply: Reply): Planned<never> => ({ kind: "Done", reply })
+
+export const toConfirm = <P>(plan: P): Planned<P> => ({ kind: "Confirm", plan })
+
+export interface Write<R, P> {
+  /** The write's own request from the flat params; the message says what to fix. */
+  readonly parse: (params: WriteParams) => Result.Result<R, string>
+  readonly plan: (request: R, call: Call<WriteParams>) => Effect.Effect<Planned<P>, ActionError, Services>
+  readonly preview: (plan: P) => string
+  readonly apply: (plan: P, call: Call<WriteParams>) => Effect.Effect<Reply, ActionError, Services>
 }
 
 export type RunnableWrite = (call: Call<WriteParams>) => Effect.Effect<Reply, ActionError | Declined, Services | Approval>
 
-export const defineWrite = <R>(write: Write<R>): RunnableWrite => (call) =>
-  Result.match(write.parse(call.params), {
-    onFailure: (reason) => Effect.fail(new InvalidRequest({ action: call.action, reason })),
-    onSuccess: (request) =>
-      Approval.pipe(
-        Effect.flatMap((approval) => approval.ask(call.action, write.preview(request, call))),
-        Effect.flatMap(() => write.run(request, call))
-      )
+const runPlanned = <R, P>(write: Write<R, P>, request: R, call: Call<WriteParams>) =>
+  Effect.gen(function*() {
+    const planned = yield* write.plan(request, call)
+    if (planned.kind === "Done") return planned.reply
+    const approval = yield* Approval
+    yield* approval.ask(call.action, write.preview(planned.plan))
+    return yield* write.apply(planned.plan, call)
   })
 
-/** `o/r#12`, or the PR a PR action falls back to without an id. */
-export const pullTarget = (call: Call<WriteParams>, id: number | undefined): string =>
-  id === undefined ? `the current branch's open PR in ${slug(call.repo)}` : `${slug(call.repo)}#${id}`
+export const defineWrite = <R, P>(write: Write<R, P>): RunnableWrite => (call) =>
+  Result.match(write.parse(call.params), {
+    onFailure: (reason) => Effect.fail(new InvalidRequest({ action: call.action, reason })),
+    onSuccess: (request) => runPlanned(write, request, call)
+  })
 
 /** `label: a, b`, or nothing for an empty list. */
 export const listFact = (label: string, names: ReadonlyArray<string>): string | undefined =>

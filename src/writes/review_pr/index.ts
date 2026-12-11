@@ -4,9 +4,9 @@ import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import { parsePull, pullNumberOf, reply } from "../../actions/action.ts"
 import { type Field, restSend } from "../../github/gh.ts"
-import { parseHeadSha, readPull, requireHead } from "../../github/pullWrite.ts"
+import { parseHeadSha, readPull, requireHead, type WritablePull } from "../../github/pullWrite.ts"
 import { slug } from "../../github/repo.ts"
-import { defineWrite, previewOf, pullTarget, type Text } from "../write.ts"
+import { defineWrite, previewOf, type Text, toConfirm } from "../write.ts"
 
 type Verdict = "approve" | "request_changes" | "comment"
 
@@ -57,7 +57,13 @@ const commentFields = (comment: LineComment): ReadonlyArray<Field> => {
   ]
 }
 
-export default defineWrite<Request>({
+interface Plan extends Request {
+  readonly repo: string
+  readonly number: number
+  readonly pr: WritablePull
+}
+
+export default defineWrite<Request, Plan>({
   parse: (params) =>
     Result.flatMap(parsePull(params), ({ id }): Result.Result<Request, string> => {
       const { verdict } = params
@@ -83,27 +89,28 @@ export default defineWrite<Request>({
       if (params.expectedHeadSha === undefined) return Result.succeed({ id, verdict, body, comments, expectedHeadSha: undefined })
       return Result.map(parseHeadSha(params.expectedHeadSha), (expectedHeadSha) => ({ id, verdict, body, comments, expectedHeadSha }))
     }),
-  preview: (request, call) =>
-    previewOf([
-      `${VERDICTS[request.verdict]} ${pullTarget(call, request.id)}${request.expectedHeadSha === undefined ? "" : ` at ${request.expectedHeadSha.slice(0, 7)}`}`
-    ], [
-      ["Review", request.body],
-      ...request.comments.map((comment): Text => [`On ${lineOf(comment)}`, comment.body])
-    ]),
-  run: Effect.fn("github.review_pr")(function*(request, call) {
-    const repo = slug(call.repo)
+  plan: Effect.fn("github.review_pr.plan")(function*(request, call) {
     const number = yield* pullNumberOf(call, request.id)
     const pr = yield* readPull(call.action, call.repo, number)
     if (request.expectedHeadSha !== undefined) yield* requireHead(call.action, call.repo, pr, request.expectedHeadSha)
+    return toConfirm({ ...request, repo: slug(call.repo), number, pr })
+  }),
+  preview: (plan) =>
+    previewOf([`${VERDICTS[plan.verdict]} ${plan.repo}#${plan.number} at ${plan.pr.headSha.slice(0, 7)}`], [
+      ["Review", plan.body],
+      ...plan.comments.map((comment): Text => [`On ${lineOf(comment)}`, comment.body])
+    ]),
+  apply: Effect.fn("github.review_pr")(function*(plan, call) {
+    const { repo, number, pr } = plan
     const review = yield* restSend(call.action, "POST", `/repos/${repo}/pulls/${number}/reviews`, [
       ["commit_id", pr.headSha],
-      ["event", EVENTS[request.verdict]],
-      ...(request.body === undefined ? [] : [["body", request.body] satisfies Field]),
-      ...request.comments.flatMap(commentFields)
+      ["event", EVENTS[plan.verdict]],
+      ...(plan.body === undefined ? [] : [["body", plan.body] satisfies Field]),
+      ...plan.comments.flatMap(commentFields)
     ], Review)
     return reply(
-      `Submitted ${request.verdict} review on ${repo}#${number} at ${pr.headSha.slice(0, 7)} with ${request.comments.length} line comment${request.comments.length === 1 ? "" : "s"}: ${review.html_url}`,
-      { repo, number, url: pr.url, reviewUrl: review.html_url, reviewId: review.id, verdict: request.verdict, headSha: pr.headSha, comments: request.comments.length }
+      `Submitted ${plan.verdict} review on ${repo}#${number} at ${pr.headSha.slice(0, 7)} with ${plan.comments.length} line comment${plan.comments.length === 1 ? "" : "s"}: ${review.html_url}`,
+      { repo, number, url: pr.url, reviewUrl: review.html_url, reviewId: review.id, verdict: plan.verdict, headSha: pr.headSha, comments: plan.comments.length }
     )
   })
 })

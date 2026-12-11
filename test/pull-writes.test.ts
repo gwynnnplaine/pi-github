@@ -1,9 +1,10 @@
 import { assert, describe, it } from "@effect/vitest"
 import * as Effect from "effect/Effect"
+import * as Exit from "effect/Exit"
 import { InvalidRequest, NotFound, PartialWrite } from "../src/actions/action.ts"
 import { GhFailed } from "../src/github/gh.ts"
 import type { WriteParams } from "../src/spec.ts"
-import { BASE, Dynamic, failureOf, fieldsOf, type GhCall, runWrite, type Routes, textOf } from "./harness.ts"
+import { askedBy, BASE, Dynamic, failureOf, fieldsOf, type GhCall, runWrite, type Routes, textOf } from "./harness.ts"
 
 const SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
 const URL2 = "https://github.com/o/r/pull/2"
@@ -179,8 +180,16 @@ describe("update_pr", () => {
       yield* run({ action: "update_pr", ready: true }, { [CURRENT]: [{ number: 2, html_url: URL2 }], [`${BASE}/pulls/2`]: pull({ draft: true }), graphql: {} }, calls)
       const [only] = calls.filter((c) => c.effect === "write")
       assert.include(only?.args.join(" "), "markPullRequestReadyForReview")
-      const again = yield* run({ action: "update_pr", ready: true }, ON_PR2)
-      assert.deepStrictEqual(again.details?.["applied"], ["was already ready for review"])
+      const withTitle = yield* run({ action: "update_pr", ready: true, title: "T" }, { ...ON_PR2, "PATCH /repos/o/r/pulls/2": {} })
+      assert.deepStrictEqual(withTitle.details?.["applied"], ["updated title", "was already ready for review"])
+    }))
+
+  it.effect("changes nothing and asks nothing when ready is all it was asked and the PR is ready already", () =>
+    Effect.gen(function*() {
+      const calls: Array<GhCall> = []
+      const reply = yield* run({ action: "update_pr", ready: true }, ON_PR2, calls)
+      assert.strictEqual(textOf(reply), "o/r#2 is ready for review already: https://github.com/o/r/pull/2\nNothing was changed.")
+      assert.deepStrictEqual(writesOf(calls), [])
     }))
 
   it.effect("lists what was applied before a step failed, and stops", () =>
@@ -588,5 +597,101 @@ describe("rerun_checks", () => {
       const reply = yield* run({ action: "rerun_checks" }, { ...ON_PR2, ...withChecks({ check_runs: [checkRun(12, "lint", "github-actions", "success")] }) }, calls)
       assert.include(textOf(reply), "No failing checks")
       assert.deepStrictEqual(writesOf(calls), [])
+    }))
+})
+
+describe("previews", () => {
+  it.effect.each<[string, WriteParams, Routes, string]>([
+    [
+      "create_pr from the current branch into the default one",
+      { action: "create_pr", title: "Add thing", body: "Closes #3", draft: true, addLabels: ["bug"], reviewers: ["alice"] },
+      { [CURRENT]: [], [BASE]: REPO_SETTINGS },
+      "Open a draft PR in o/r from feature into main\nTitle: Add thing\nLabels: bug\nReviewers: alice\n\nBody:\nCloses #3"
+    ],
+    [
+      "update_pr on the current branch's PR, a draft",
+      { action: "update_pr", title: "New", ready: true, removeLabels: ["wip"], body: "Text" },
+      { [CURRENT]: [{ number: 2, html_url: URL2 }], [`${BASE}/pulls/2`]: pull({ draft: true }) },
+      "Update o/r#2\nTitle: New\nMark ready for review\nRemove labels: wip\n\nBody:\nText"
+    ],
+    [
+      "update_pr asking for a state the PR is in already",
+      { action: "update_pr", ready: true, addLabels: ["ok"] },
+      ON_PR2,
+      "Update o/r#2\nAlready ready for review: left as is\nAdd labels: ok"
+    ],
+    [
+      "merge_pr with the suggested method, the branch deleted after",
+      { action: "merge_pr", expectedHeadSha: SHA },
+      { ...MERGEABLE, graphql: mergeGraphql({ deleteBranchOnMerge: true }) },
+      "Squash-merge o/r#2 at a1b2c3d into main\nThen GitHub deletes the branch feature"
+    ],
+    [
+      "merge_pr with auto-merge",
+      { action: "merge_pr", expectedHeadSha: SHA, method: "rebase", auto: true },
+      MERGEABLE,
+      "Enable auto-merge (rebase) on o/r#2 at a1b2c3d: GitHub merges it into main once the required checks and reviews pass"
+    ],
+    [
+      "merge_pr on a branch with a merge queue",
+      { action: "merge_pr", expectedHeadSha: SHA, method: "squash" },
+      { ...MERGEABLE, graphql: mergeGraphql({ pullRequest: { isMergeQueueEnabled: true } }) },
+      "Add o/r#2 at a1b2c3d to the merge queue for main\nsquash is not used: the queue merges with its own method"
+    ],
+    [
+      "review_pr with line comments",
+      {
+        action: "review_pr",
+        verdict: "request_changes",
+        body: "See inline.",
+        comments: [{ path: "a.ts", line: 4, body: "Off by one." }, { path: "b.ts", startLine: 2, line: 5, side: "old", body: "Why?" }]
+      },
+      ON_PR2,
+      "Request changes on o/r#2 at a1b2c3d\n\nReview:\nSee inline.\n\nOn a.ts:4:\nOff by one.\n\nOn b.ts:2 to 5 (old side):\nWhy?"
+    ],
+    [
+      "rerun_checks naming the failing runs and the status it leaves",
+      { action: "rerun_checks" },
+      {
+        ...ON_PR2,
+        ...withChecks(
+          { check_runs: [checkRun(11, "build", "github-actions", "failure"), checkRun(12, "lint", "github-actions", "success"), checkRun(13, "codecov", "codecov", "timed_out")] },
+          [{ id: 4, context: "PR", state: "failure", description: null, target_url: null }]
+        )
+      },
+      "Re-run 2 checks on o/r#2 at a1b2c3d:\n- build\n- codecov\nNot re-run: PR, a commit status"
+    ]
+  ])("%s", ([, params, routes, preview]) =>
+    Effect.gen(function*() {
+      const { asked, writes } = yield* askedBy(params, routes)
+      assert.deepStrictEqual(asked, [preview])
+      assert.deepStrictEqual(writes, [])
+    }))
+
+  it.effect.each<[string, WriteParams, Routes]>([
+    ["create_pr when the branch has an open PR already", { action: "create_pr", title: "T" }, { [CURRENT]: [{ number: 2, html_url: URL2 }] }],
+    ["update_pr asking only for the state the PR is in", { action: "update_pr", ready: true }, ON_PR2],
+    ["rerun_checks with no failing check", { action: "rerun_checks" }, { ...ON_PR2, ...withChecks({ check_runs: [checkRun(12, "lint", "github-actions", "success")] }) }]
+  ])("%s replies without asking", ([, params, routes]) =>
+    Effect.gen(function*() {
+      const { asked, exit, writes } = yield* askedBy(params, routes)
+      assert.isTrue(Exit.isSuccess(exit))
+      assert.deepStrictEqual(asked, [])
+      assert.deepStrictEqual(writes, [])
+    }))
+
+  it.effect.each<[string, WriteParams, Routes, string]>([
+    ["merge_pr on a draft", { action: "merge_pr", expectedHeadSha: SHA }, { ...MERGEABLE, [`${BASE}/pulls/2`]: pull({ draft: true }) }, "is a draft"],
+    ["merge_pr after the head moved", { action: "merge_pr", expectedHeadSha: "0000000" }, MERGEABLE, "0000000"],
+    ["merge_pr with a method the rules do not allow", { action: "merge_pr", expectedHeadSha: SHA, method: "merge" }, MERGEABLE, "cannot be merged with merge"],
+    ["review_pr approving a head that moved", { action: "review_pr", verdict: "approve", expectedHeadSha: "0000000" }, ON_PR2, "0000000"]
+  ])("%s is refused before anyone is asked", ([, params, routes, reason]) =>
+    Effect.gen(function*() {
+      const { asked, exit, writes } = yield* askedBy(params, routes)
+      const error = failureOf(exit)
+      assert.instanceOf(error, InvalidRequest)
+      assert.include(error.message, reason)
+      assert.deepStrictEqual(asked, [])
+      assert.deepStrictEqual(writes, [])
     }))
 })

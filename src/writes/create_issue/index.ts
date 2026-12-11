@@ -5,7 +5,7 @@ import { reply } from "../../actions/action.ts"
 import type { Field } from "../../github/gh.ts"
 import { openIssue } from "../../github/issueWrite.ts"
 import { slug } from "../../github/repo.ts"
-import { defineWrite, listFact, previewOf } from "../write.ts"
+import { defineWrite, listFact, previewOf, toConfirm } from "../write.ts"
 
 interface Request {
   readonly title: string
@@ -14,19 +14,24 @@ interface Request {
   readonly assignees: ReadonlyArray<string>
 }
 
-export default defineWrite<Request>({
+interface Plan extends Request {
+  readonly repo: string
+}
+
+export default defineWrite<Request, Plan>({
   parse: (params) =>
     params.title === undefined
       ? Result.fail("title is required: the new issue's title.")
       : Result.succeed({ title: params.title, body: params.body, labels: params.addLabels ?? [], assignees: params.assignees ?? [] }),
-  preview: (request, call) =>
+  plan: (request, call) => Effect.succeed(toConfirm({ ...request, repo: slug(call.repo) })),
+  preview: (plan) =>
     previewOf([
-      `Open an issue in ${slug(call.repo)}`,
-      `Title: ${request.title}`,
-      listFact("Labels", request.labels),
-      listFact("Assign", request.assignees)
-    ], [["Body", request.body]]),
-  run: Effect.fn("github.create_issue")(function*(request, call) {
+      `Open an issue in ${plan.repo}`,
+      `Title: ${plan.title}`,
+      listFact("Labels", plan.labels),
+      listFact("Assign", plan.assignees)
+    ], [["Body", plan.body]]),
+  apply: Effect.fn("github.create_issue")(function*(request, call) {
     const fields: ReadonlyArray<Field> = [
       ["title", request.title],
       ...(request.body === undefined ? [] : [["body", request.body] satisfies Field]),
@@ -34,7 +39,7 @@ export default defineWrite<Request>({
       ...request.assignees.map((login): Field => ["assignees[]", login])
     ]
     const issue = yield* openIssue(call.action, call.repo, fields)
-    const repo = slug(call.repo)
+    const { repo } = request
     const extras = [
       request.labels.length > 0 ? `labels ${request.labels.join(", ")}` : undefined,
       request.assignees.length > 0 ? `assigned to ${request.assignees.join(", ")}` : undefined
