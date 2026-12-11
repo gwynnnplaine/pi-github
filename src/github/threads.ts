@@ -2,6 +2,7 @@
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
 import { graphql } from "./gh.ts"
+import type { DiffPlace } from "./place.ts"
 import type { Repo } from "./repo.ts"
 
 /** Thread pages read at most; 100 threads each, so 5,000 threads. */
@@ -17,6 +18,10 @@ const ThreadsJson = Schema.Struct({
             id: Schema.String,
             path: Schema.String,
             line: Schema.NullOr(Schema.Int),
+            startLine: Schema.NullOr(Schema.Int),
+            originalLine: Schema.NullOr(Schema.Int),
+            originalStartLine: Schema.NullOr(Schema.Int),
+            diffSide: Schema.NullOr(Schema.Literals(["LEFT", "RIGHT"])),
             isResolved: Schema.Boolean,
             isOutdated: Schema.Boolean,
             comments: Schema.Struct({
@@ -41,7 +46,7 @@ const THREADS_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $af
       reviewThreads(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
         nodes {
-          id path line isResolved isOutdated
+          id path line startLine originalLine originalStartLine diffSide isResolved isOutdated
           comments(first: 100) { totalCount nodes { author { login } body createdAt url } }
         }
       }
@@ -57,12 +62,9 @@ export interface ThreadComment {
   readonly url: string
 }
 
-export interface ReviewThread {
+export interface ReviewThread extends DiffPlace {
   /** The GraphQL node id `github_write reply_thread` takes as `threadId`. */
   readonly id: string
-  readonly path: string
-  /** `undefined` when the line no longer exists in the diff. */
-  readonly line: number | undefined
   readonly isResolved: boolean
   readonly isOutdated: boolean
   /** The first 100, oldest first. */
@@ -83,6 +85,10 @@ export const fetchReviewThreads = Effect.fn("github.review_threads")(function*(o
       id: t.id,
       path: t.path,
       line: t.line ?? undefined,
+      startLine: t.startLine ?? undefined,
+      originalLine: t.originalLine ?? undefined,
+      originalStartLine: t.originalStartLine ?? undefined,
+      side: t.diffSide ?? undefined,
       isResolved: t.isResolved,
       isOutdated: t.isOutdated,
       comments: t.comments.nodes.map((c) => ({ author: c.author?.login, body: c.body.trim(), createdAt: c.createdAt, url: c.url })),

@@ -8,6 +8,7 @@ import { absurd } from "effect/Function"
 import * as Schema from "effect/Schema"
 import type { EntryKind } from "../spec.ts"
 import { type Gh, GhFailed, graphql, restAll, restGet, type UnexpectedResponse } from "./gh.ts"
+import { placeOf } from "./place.ts"
 import type { Repo } from "./repo.ts"
 
 export type Entity = "issue" | "pr" | "discussion"
@@ -67,7 +68,11 @@ const ReviewComment = Schema.Struct({
   html_url: Schema.String,
   body: Schema.optional(Body),
   path: Schema.String,
-  line: Schema.optional(Schema.NullOr(Schema.Int))
+  line: Schema.optional(Schema.NullOr(Schema.Int)),
+  start_line: Schema.optional(Schema.NullOr(Schema.Int)),
+  original_line: Schema.optional(Schema.NullOr(Schema.Int)),
+  original_start_line: Schema.optional(Schema.NullOr(Schema.Int)),
+  side: Schema.optional(Schema.NullOr(Schema.Literals(["LEFT", "RIGHT"])))
 })
 
 const text = (body: string | null | undefined): string => (body ?? "").trim()
@@ -122,7 +127,14 @@ const prThread = Effect.fn("github.thread.pr")(function*(repo: Repo, number: num
       createdAt: c.created_at,
       url: c.html_url,
       body: text(c.body),
-      location: c.line === undefined || c.line === null ? c.path : `${c.path}:${c.line}`
+      location: placeOf({
+        path: c.path,
+        line: c.line ?? undefined,
+        startLine: c.start_line ?? undefined,
+        originalLine: c.original_line ?? undefined,
+        originalStartLine: c.original_start_line ?? undefined,
+        side: c.side ?? undefined
+      })
     }))
   ]
   return { entity: "pr", number, title: pr.title, state: pr.state, url: pr.html_url, entries: byTime(entries) } satisfies Thread
