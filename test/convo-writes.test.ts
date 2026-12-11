@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect"
 import { InvalidRequest, NotFound, PartialWrite } from "../src/actions/action.ts"
 import { GhFailed } from "../src/github/gh.ts"
 import type { WriteParams } from "../src/spec.ts"
-import { BASE, Dynamic, failureOf, fieldsOf, type GhCall, runWrite, textOf } from "./harness.ts"
+import { askedBy, BASE, Dynamic, failureOf, fieldsOf, type GhCall, type Routes, runWrite, textOf } from "./harness.ts"
 
 const issue = (n: number, extra: Record<string, unknown> = {}) => ({
   title: `Issue ${n}`,
@@ -296,5 +296,48 @@ describe("update_issue", () => {
       const noId = failureOf(yield* Effect.exit(run({ action: "update_issue", title: "x" }, {})))
       assert.instanceOf(noId, InvalidRequest)
       assert.include(noId.message, "id is required")
+    }))
+})
+
+describe("previews", () => {
+  it.effect.each<[string, WriteParams, Routes, string]>([
+    ["comment on an issue", { action: "comment", id: 1, body: "hello" }, base, "Comment on issue o/r#1\n\nComment:\nhello"],
+    [
+      "comment on the current branch's PR",
+      { action: "comment", body: "hi" },
+      { ...base, [`${BASE}/pulls?state=open&head=o%3Afeature`]: [{ number: 2 }] },
+      "Comment on PR o/r#2\n\nComment:\nhi"
+    ],
+    [
+      "reply_thread replying and resolving",
+      { action: "reply_thread", threadId: "PRRT_1", body: "Done.", resolved: true },
+      {},
+      "Review thread PRRT_1\nResolve it\n\nReply:\nDone."
+    ],
+    ["reply_thread reopening", { action: "reply_thread", threadId: "PRRT_1", resolved: false }, {}, "Review thread PRRT_1\nReopen it"],
+    [
+      "create_issue",
+      { action: "create_issue", title: "Bug", body: "Steps", addLabels: ["bug"], assignees: ["me"] },
+      {},
+      "Open an issue in o/r\nTitle: Bug\nLabels: bug\nAssign: me\n\nBody:\nSteps"
+    ],
+    [
+      "update_issue",
+      { action: "update_issue", id: 3, state: "closed", addLabels: ["done"], removeLabels: ["wip"], assignees: ["me"] },
+      base,
+      "Update issue o/r#3\nState: closed\nAdd labels: done\nRemove labels: wip\nAssign: me"
+    ]
+  ])("%s", ([, params, routes, preview]) =>
+    Effect.gen(function*() {
+      const outcome = yield* askedBy(params, routes)
+      assert.deepStrictEqual(outcome.asked, [preview])
+      assert.deepStrictEqual(outcome.writes, [])
+    }))
+
+  it.effect("update_issue on a PR is refused before anyone is asked", () =>
+    Effect.gen(function*() {
+      const { asked, exit } = yield* askedBy({ action: "update_issue", id: 2, title: "T" }, base)
+      assert.include(failureOf(exit).message, "use update_pr")
+      assert.deepStrictEqual(asked, [])
     }))
 })

@@ -11,6 +11,9 @@ import { ACTIONS } from "./actions/registry.ts"
 import { WRITES } from "./writes/registry.ts"
 import { defineProgram, PiApi, PiContext, PiToolContext } from "./effect/program.ts"
 import { blockedWait } from "./watch/guard.ts"
+import { Approval } from "./writes/approval.ts"
+import { guardBash } from "./writes/bash.ts"
+import { modeOf } from "./writes/mode.ts"
 import { ENTRY } from "./watch/names.ts"
 import { Watches, WatchSink } from "./watch/watches.ts"
 import { Downloads } from "./github/download.ts"
@@ -45,6 +48,8 @@ export default defineProgram(spec, ServicesLive, {
     session_start: () =>
       Effect.gen(function*() {
         const ctx = yield* PiContext
+        const { problem } = modeOf(yield* PiApi)
+        if (problem !== undefined) ctx.ui.notify(`github: ${problem}`, "warning")
         const data = ctx.sessionManager.getBranch().flatMap((entry) => (entry.type === "custom" && entry.customType === ENTRY ? [entry.data] : []))
         if (data.length === 0) return
         const resumed = yield* Effect.flatMap(Watches, (watches) => watches.resume(data))
@@ -52,8 +57,12 @@ export default defineProgram(spec, ServicesLive, {
       }),
     tool_call: (event) => {
       if (!isToolCallEventType("bash", event)) return Effect.void
-      const reason = blockedWait(event.input.command)
-      return Effect.succeed(reason === undefined ? undefined : { block: true, reason })
+      const { command } = event.input
+      return Effect.gen(function*() {
+        const wait = blockedWait(command)
+        const reason = wait ?? (yield* guardBash(command, modeOf(yield* PiApi).mode, yield* PiContext))
+        return reason === undefined ? undefined : { block: true, reason }
+      })
     }
   },
   commands: {},
@@ -72,7 +81,8 @@ export default defineProgram(spec, ServicesLive, {
         const { action } = params
         const repo = yield* repoOf(action, params.owner, params.repo, ctx.cwd)
         yield* Effect.annotateCurrentSpan({ "github.action": action, "github.repo": `${repo.owner}/${repo.name}` })
-        return yield* WRITES[action]({ action, params, repo, cwd: ctx.cwd })
+        const approval = Approval.forMode(modeOf(yield* PiApi).mode, ctx)
+        return yield* WRITES[action]({ action, params, repo, cwd: ctx.cwd }).pipe(Effect.provideService(Approval, approval))
       }).pipe(Effect.withSpan("github.write"))
   }
 })

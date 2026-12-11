@@ -7,12 +7,13 @@ import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import { absurd } from "effect/Function"
-import type { AnyActionName, WriteParams } from "../../spec.ts"
-import { defineAction, InvalidRequest, parsePull, pullNumberOf, reply } from "../../actions/action.ts"
+import type { AnyActionName } from "../../spec.ts"
+import { InvalidRequest, parsePull, pullNumberOf, reply } from "../../actions/action.ts"
 import { graphql, restSend, UnexpectedResponse } from "../../github/gh.ts"
 import { fetchMergePolicy, type MergeMethod, type MergePolicy } from "../../github/mergePolicy.ts"
 import { parseHeadSha, readPull, requireHead, type WritablePull } from "../../github/pullWrite.ts"
 import { slug } from "../../github/repo.ts"
+import { defineWrite, previewOf, toConfirm } from "../write.ts"
 
 interface Request {
   readonly id: number | undefined
@@ -74,13 +75,46 @@ const methodOf = (request: Request, policy: MergePolicy, pr: WritablePull, repo:
 const afterMerge = (policy: MergePolicy, pr: WritablePull): string =>
   policy.isBranchDeletedOnMerge ? `\nGitHub deletes the head branch ${pr.headRef} after the merge.` : ""
 
-export default defineAction<Request, WriteParams>({
+/** How the PR gets merged: by the branch's merge queue, or with a method the rules allow. */
+type Route =
+  | { readonly kind: "Queue"; readonly ignoredMethod: MergeMethod | undefined }
+  | { readonly kind: "Method"; readonly method: MergeMethod }
+
+interface Plan {
+  readonly repo: string
+  readonly number: number
+  readonly pr: WritablePull
+  readonly policy: MergePolicy
+  /** Wait for the required checks and reviews instead of merging now. */
+  readonly isAuto: boolean
+  readonly route: Route
+}
+
+const VERBS: Readonly<Record<MergeMethod, string>> = { merge: "Merge", squash: "Squash-merge", rebase: "Rebase-merge" }
+
+const WAIT = "once the required checks and reviews pass"
+
+const queuePreview = (plan: Plan, at: string, ignoredMethod: MergeMethod | undefined): ReadonlyArray<string | undefined> => [
+  plan.isAuto
+    ? `Enable auto-merge on ${at}: it joins the merge queue for ${plan.pr.baseRef} ${WAIT}`
+    : `Add ${at} to the merge queue for ${plan.pr.baseRef}`,
+  ignoredMethod === undefined ? undefined : `${ignoredMethod} is not used: the queue merges with its own method`
+]
+
+const methodPreview = (plan: Plan, at: string, method: MergeMethod): ReadonlyArray<string | undefined> => [
+  plan.isAuto
+    ? `Enable auto-merge (${method}) on ${at}: GitHub merges it into ${plan.pr.baseRef} ${WAIT}`
+    : `${VERBS[method]} ${at} into ${plan.pr.baseRef}`,
+  plan.policy.isBranchDeletedOnMerge ? `Then GitHub deletes the branch ${plan.pr.headRef}` : undefined
+]
+
+export default defineWrite<Request, Plan>({
   parse: (params) =>
     Result.flatMap(parsePull(params), ({ id }) =>
       params.expectedHeadSha === undefined
         ? Result.fail("expectedHeadSha is required: read the PR with github pr_overview and pass the head SHA it prints, so a PR that moved is not merged unseen.")
         : Result.map(parseHeadSha(params.expectedHeadSha), (expectedHeadSha) => ({ id, expectedHeadSha, method: params.method, isAuto: params.auto ?? false }))),
-  run: Effect.fn("github.merge_pr")(function*(request, call) {
+  plan: Effect.fn("github.merge_pr.plan")(function*(request, call) {
     const repo = slug(call.repo)
     const number = yield* pullNumberOf(call, request.id)
     const pr = yield* readPull(call.action, call.repo, number)
@@ -96,16 +130,27 @@ export default defineAction<Request, WriteParams>({
     yield* requireHead(call.action, call.repo, pr, request.expectedHeadSha)
     const policy = yield* fetchMergePolicy(call.action, call.repo, number, pr.baseRef)
     if (policy === undefined) return yield* new UnexpectedResponse({ operation: call.action, reason: `GraphQL found no repository ${repo} after REST read its PR #${number}` })
-    const shared = { repo, number, url: pr.url, headSha: pr.headSha }
     if (request.isAuto && !policy.isAutoMergeAllowed) {
       return yield* new InvalidRequest({
         action: call.action,
         reason: `auto-merge is turned off in ${repo}'s settings, so ${repo}#${number} cannot wait for its checks: merge it once they pass, or ask an admin to allow auto-merge. Nothing was changed.`
       })
     }
-    if (policy.isQueue) {
-      const ignored = request.method === undefined ? "" : `; ${request.method} was not used`
-      if (request.isAuto) {
+    const shared = { repo, number, pr, policy, isAuto: request.isAuto }
+    if (policy.isQueue) return toConfirm<Plan>({ ...shared, route: { kind: "Queue", ignoredMethod: request.method } })
+    const method = yield* methodOf(request, policy, pr, repo, call.action)
+    return toConfirm<Plan>({ ...shared, route: { kind: "Method", method } })
+  }),
+  preview: (plan) => {
+    const at = `${plan.repo}#${plan.number} at ${plan.pr.headSha.slice(0, 7)}`
+    return previewOf(plan.route.kind === "Queue" ? queuePreview(plan, at, plan.route.ignoredMethod) : methodPreview(plan, at, plan.route.method), [])
+  },
+  apply: Effect.fn("github.merge_pr")(function*(plan, call) {
+    const { repo, number, pr, policy, route } = plan
+    const shared = { repo, number, url: pr.url, headSha: pr.headSha }
+    if (route.kind === "Queue") {
+      const ignored = route.ignoredMethod === undefined ? "" : `; ${route.ignoredMethod} was not used`
+      if (plan.isAuto) {
         yield* graphql(call.action, AUTO_MERGE_QUEUED, { id: pr.nodeId, oid: pr.headSha }, Schema.Unknown, "write")
         return reply(
           `Enabled auto-merge on ${repo}#${number} at ${pr.headSha.slice(0, 7)}: ${pr.url}\nIt joins the merge queue for ${pr.baseRef} when the required checks and reviews pass; the queue merges with its own method${ignored}.`,
@@ -119,8 +164,8 @@ export default defineAction<Request, WriteParams>({
         { ...shared, method: null, isAuto: false, isQueued: true, isMerged: false }
       )
     }
-    const method = yield* methodOf(request, policy, pr, repo, call.action)
-    if (request.isAuto) {
+    const { method } = route
+    if (plan.isAuto) {
       yield* graphql(call.action, AUTO_MERGE, { id: pr.nodeId, method: graphqlMethod(method), oid: pr.headSha }, Schema.Unknown, "write")
       return reply(
         `Enabled auto-merge (${method}) on ${repo}#${number} at ${pr.headSha.slice(0, 7)}: ${pr.url}\nGitHub merges it when the required checks and reviews pass; nothing is merged yet.${afterMerge(policy, pr)}`,
