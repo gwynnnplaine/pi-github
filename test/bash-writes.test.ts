@@ -31,7 +31,7 @@ describe("guardBash", () => {
   it("off blocks them", async () => {
     assert.strictEqual(
       await guard(COMMENT, "off", withUI(true, [])),
-      "gh pr comment changes GitHub, and pi-github.writes is \"off\": this session only reads GitHub. Nothing was run. If the user wants the change, they can make it themselves."
+      "gh pr comment changes GitHub: pi-github.writes is \"off\": this session only reads GitHub. Nothing was run."
     )
   })
 
@@ -51,7 +51,7 @@ describe("guardBash", () => {
   it("confirm blocks without a UI to ask in", async () => {
     assert.strictEqual(
       await guard(COMMENT, "confirm", noUI),
-      "gh pr comment changes GitHub, and pi-github.writes is \"confirm\", but this session has no UI to ask the user in. Nothing was run."
+      "gh pr comment changes GitHub: pi-github.writes is \"confirm\", and this session has no UI to ask the user in. Nothing was run."
     )
   })
 

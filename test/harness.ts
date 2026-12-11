@@ -17,7 +17,7 @@ import { Git, NoBranch, Repos } from "../src/github/repo.ts"
 import type { GithubParams, WriteParams } from "../src/spec.ts"
 import type { StartResult, Watches as WatchesService } from "../src/watch/watches.ts"
 import { Watches } from "../src/watch/watches.ts"
-import { Approval } from "../src/writes/approval.ts"
+import { Approval, Declined } from "../src/writes/approval.ts"
 import { WRITES } from "../src/writes/registry.ts"
 
 export const REPO = { owner: "o", name: "r" }
@@ -118,6 +118,19 @@ export const runWrite = (params: WriteParams, world: World) =>
     Effect.provideService(Approval, world.approval ?? Approval.allow),
     Effect.provide(layerOf(world))
   )
+
+/**
+ * Runs a write whose approval records each preview it is asked with and
+ * declines: what it asked, how it ended, and the gh writes it sent.
+ */
+export const askedBy = (params: WriteParams, routes: Routes) =>
+  Effect.gen(function*() {
+    const asked: Array<string> = []
+    const calls: Array<GhCall> = []
+    const approval = Approval.of({ ask: (action, preview) => (asked.push(preview), Effect.fail(new Declined({ action, reason: "declined by the test." }))) })
+    const exit = yield* Effect.exit(runWrite(params, { routes, calls, approval }))
+    return { asked, exit, writes: calls.filter((call) => call.effect === "write") }
+  })
 
 export const textOf = (reply: Reply): string => reply.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
 

@@ -50,3 +50,16 @@ export const modeOf = (pi: SettingsSource): ModeReading => {
   readings.set(pi, reading)
   return reading
 }
+
+/** Why a write is refused with writes off, or confirmed with no UI; each caller adds what was not done. */
+export const WRITES_OFF = "pi-github.writes is \"off\": this session only reads GitHub."
+export const NO_UI = "pi-github.writes is \"confirm\", and this session has no UI to ask the user in."
+
+export type Decision = "Allow" | "Ask" | { readonly kind: "Refuse"; readonly reason: string }
+
+/** What a write gets under `mode`: run, ask the user first, or refused. `hasUI`: Pi can show a dialog. */
+export const decide = (mode: WritesMode, hasUI: boolean): Decision => {
+  if (mode === "allow") return "Allow"
+  if (mode === "off") return { kind: "Refuse", reason: WRITES_OFF }
+  return hasUI ? "Ask" : { kind: "Refuse", reason: NO_UI }
+}
